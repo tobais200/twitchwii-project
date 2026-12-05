@@ -303,6 +303,7 @@ long long tp_bytes(void);
 extern volatile u32 tp_dec_us;
 /* smart tv: pausa, volver al vivo, buscar en VOD/clip, calidad */
 int    tp_paused(void);
+int    tp_waiting(void);       /* abriendo/buscando: aun sin el primer cuadro nuevo (smart tv: indicador) */
 void   tp_pause(int on);
 double tp_live_delay(void);   /* segundos detras del vivo (por pausas) */
 void   tp_go_live(void);

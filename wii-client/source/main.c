@@ -879,8 +879,22 @@ static void anim_strain_update(void) {
         chat_anim_freeze(0); dlog("chat: emotes animados otra vez");
     }
 }
+/* smart tv: indicador "Cargando / Buscando..." bien visible (como KickWii); mientras se ve, el video no se dibuja */
+static void draw_wait_pill(int cx, int cy) {
+    const char *st = tp_status();
+    int w = gfx_text_w(&font_bold, st) + 76, h = 52;
+    if (w < 200) w = 200;
+    int x = cx - w / 2, y = cy - h / 2;
+    gfx_rrect(x, y, w, h, 14, 0x000000, 215);
+    gfx_rframe(x, y, w, h, 14, 1, 0x2A2D33, 255);
+    ui_spinner(x + 30, y + h / 2, 13);
+    text_bold(&font_bold, x + 54, y + (h - font_bold.line_h) / 2, st, C_TEXT);
+}
 static int watch_frame(int input) {
     const tv_pic_t *pic = curpic;
+    int wait = tp_waiting();
+    { static int wait_was = 0; if (wait != wait_was) { wait_was = wait; input = 1; dlog("player: indicador de carga %s", wait ? "visible" : "oculto (primer cuadro nuevo)"); } }
+    if (wait) pic = NULL;   /* abriendo / buscando: miniatura + indicador en vez de un cuadro viejo o negro */
     int wide = gfx_widescreen();
     u64 now = gettime();
     int lay = chat_layout();
@@ -897,8 +911,8 @@ static int watch_frame(int input) {
             if (!has) {
                 const kimg_t *th = thumb_get(pinfo.thumb);
                 if (th) { gfx_blit_scaled(th->px, th->w, th->h, 0, 0, vw, vh); gfx_rect_a(0, 0, vw, vh, 0, 150); }
-                if (tp_state() == TP_PLAYING) { gfx_text_c(&font_bold, vw / 2, vh / 2 - 10, T("Solo audio"), C_DIM); draw_vu(vw / 2 - 100, vh / 2 + 14, 200, 10); }
-                else if (tp_state() != TP_ERROR) { if (tp_paused()) gfx_icon(IC_PAUSE, vw / 2, vh / 2 - 8, 26, C_DIM); else ui_spinner(vw / 2, vh / 2 - 8, 16); gfx_text_c(&font_small, vw / 2, vh / 2 + 16, tp_status(), C_DIM); }
+                if (tp_state() == TP_PLAYING && !wait) { gfx_text_c(&font_bold, vw / 2, vh / 2 - 10, T("Solo audio"), C_DIM); draw_vu(vw / 2 - 100, vh / 2 + 14, 200, 10); }
+                else if (tp_state() != TP_ERROR) { if (tp_paused()) { gfx_icon(IC_PAUSE, vw / 2, vh / 2 - 8, 26, C_DIM); gfx_text_c(&font_small, vw / 2, vh / 2 + 16, tp_status(), C_DIM); } else draw_wait_pill(vw / 2, vh / 2); }
                 else gfx_text_c(&font_small, vw / 2, vh / 2, tp_error(), C_LIVE);
             }
             draw_info_panel(vh);
@@ -929,9 +943,8 @@ static int watch_frame(int input) {
             gfx_text_c(&font_bold, SCR_W / 2, 230, T("Solo audio"), C_DIM);
             draw_vu(SCR_W / 2 - 120, 260, 240, 14);
         } else if (tp_state() != TP_ERROR) {
-            if (tp_paused()) gfx_icon(IC_PAUSE, SCR_W / 2, 230, 30, C_DIM); else
-            ui_spinner(SCR_W / 2, 230, 18);
-            gfx_text_c(&font_small, SCR_W / 2, 262, tp_status(), C_DIM);
+            if (tp_paused()) { gfx_icon(IC_PAUSE, SCR_W / 2, 230, 30, C_DIM); gfx_text_c(&font_small, SCR_W / 2, 262, tp_status(), C_DIM); }
+            else draw_wait_pill(SCR_W / 2, 240);
         }
         draw_osd();
         gfx_ui_cache_rows(0, SCR_H);
