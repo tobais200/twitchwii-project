@@ -103,10 +103,37 @@ static void draw_info_panel(int vh) {
     int wide = gfx_widescreen();
     gfx_rect(0, vh, CHAT_X, SCR_H - vh, C_BG);
     draw_ctrl_bar(0, vh, CHAT_X, CTRL_H, 0);
-    int y = vh + CTRL_H + 6;
-    avatar(c, c->avatar, 14, y + 2, 40, tp_state() == TP_PLAYING && !watching_vod);
-    text_bold(&font_bold, 64, y, c->name, 0xFFFFFF);
-    int nx = 64 + gfx_text_w(&font_bold, c->name) + 1;
+    /* smart tv: primero la barra de ayuda (una linea si entra, con textos cortos si hace falta) y despues
+       el bloque del canal en el espacio que queda, con aire arriba y abajo: antes el avatar quedaba
+       pegado a (o debajo de) la ayuda en 16:9. */
+    int hy, hrows = 1;
+    {
+        static const int g[] = { HG_B, HG_LR, HG_PLUS, HG_1, HG_MINUS, HG_2 };
+        const char *lf[] = { T("Volver"), T("Volumen"), T("Pantalla completa"), T("Escribir"), T("Seguir"), T("Suscribirse") };
+        const char *ls[] = { T("Volver"), T("Volumen"), T("Completa"), T("Escribir"), T("Seguir"), T("Suscribirse") };
+        const char *const *l = lf; int gap = 18, need = 0, i, hw = CHAT_X - 24;
+        for (i = 0; i < 6; i++) need += hint_item_w(g[i], lf[i]) + gap;
+        if (need - gap > hw) { gap = 12; need = 0; for (i = 0; i < 6; i++) need += hint_item_w(g[i], lf[i]) + gap; }
+        if (need - gap > hw) { l = ls; need = 0; for (i = 0; i < 6; i++) need += hint_item_w(g[i], ls[i]) + gap; }
+        if (need - gap > hw) { hrows = 2; l = lf; gap = 18; }
+        hy = SCR_H - hrows * 26 - 4;
+        gfx_rect(0, hy - 4, CHAT_X, SCR_H - hy + 4, C_BG);
+        gfx_rect(12, hy - 5, CHAT_X - 24, 1, 0x232328);
+        hint_gap = gap;
+        if (hrows == 1) hint_row(12, hy, hw, g, l, 6, 26);
+        else { hint_row(12, hy, hw, g, l, 3, 26); hint_row(12, hy + 26, hw, g + 3, l + 3, 3, 26); }   /* 3 + 3 */
+        hint_gap = 18;
+    }
+    int top = vh + CTRL_H, room = hy - 6 - top;       /* alto libre entre la barra de control y la ayuda */
+    int full = room >= 52 + 12;                       /* avatar 40 + 3 lineas, con ~6 px de aire arriba y abajo */
+    int ad = full ? 40 : 32, bh = full ? 52 : 38;
+    int y = top + (wide ? (room - bh) / 2 : 8);       /* 16:9: centrado en el hueco; 4:3: arriba (abajo van los videos) */
+    if (y < top + 4) y = top + 4;
+    gfx_clip(0, top, CHAT_X, hy - 6 - top);
+    avatar(c, c->avatar, 14, y + (bh - ad) / 2 - (full ? 4 : 0), ad, tp_state() == TP_PLAYING && !watching_vod);
+    int tx = 14 + ad + 10;
+    text_bold(&font_bold, tx, y, c->name, 0xFFFFFF);
+    int nx = tx + gfx_text_w(&font_bold, c->name) + 1;
     if (c->verified) { partner_check(nx + 10, y + 9, 6); nx += 20; }
     if (!watching_vod) {
         int bw = live_badge(nx + 10, y);
@@ -114,31 +141,21 @@ static void draw_info_panel(int vh) {
         snprintf(s, sizeof(s), T("%s espectadores"), v);
         gfx_text(&font_small, nx + 18 + bw, y + 1, s, C_TEXT);
     }
-    gfx_text_fit(&font_small, 64, y + 19, c->title[0] ? c->title : T("(sin t\xc3\xadtulo)"), C_TEXT, CHAT_X - 76);
-    {
+    gfx_text_fit(&font_small, tx, y + 19, c->title[0] ? c->title : T("(sin t\xc3\xadtulo)"), C_TEXT, CHAT_X - tx - 12);
+    if (full) {
         char st[200], l[260];
         watch_status(st, sizeof(st));
         const char *cat = watching_vod ? pvod.cat : c->cat;
         int cw = cat[0] ? gfx_text_w(&font_small, cat) : 0; if (cw > 170) cw = 170;
-        if (cat[0]) gfx_text_fit(&font_small, 64, y + 35, cat, C_LINK, 170);
+        if (cat[0]) gfx_text_fit(&font_small, tx, y + 35, cat, C_LINK, 170);
         snprintf(l, sizeof(l), "%s%s", cat[0] ? "\xc2\xb7  " : "", st);
-        gfx_text_fit(&font_small, 64 + cw + (cat[0] ? 8 : 0), y + 35, l, C_FAINT, CHAT_X - 76 - cw - 8);
+        gfx_text_fit(&font_small, tx + cw + (cat[0] ? 8 : 0), y + 35, l, C_FAINT, CHAT_X - tx - 12 - cw - 8);
     }
+    gfx_noclip();
+    (void)hrows;
     /* 4:3: sobra lugar debajo del video -> videos recientes del canal (como en la v1.3) */
-    int hy;
-    {
-        static const int g[] = { HG_B, HG_LR, HG_PLUS, HG_1, HG_MINUS, HG_2 };
-        const char *l[] = { T("Volver"), T("Volumen"), T("Pantalla completa"), T("Escribir"), T("Seguir"), T("Suscribirse") };
-        int need = 0, i; for (i = 0; i < 6; i++) need += hint_item_w(g[i], l[i]) + 18;
-        int rows = need > CHAT_X - 24 ? 2 : 1;
-        hy = SCR_H - rows * 26 - 4;
-        gfx_rect(0, hy - 4, CHAT_X, SCR_H - hy + 4, C_BG);
-        gfx_rect(12, hy - 3, CHAT_X - 24, 1, 0x232328);
-        if (rows == 1) hint_row(12, hy, CHAT_X - 24, g, l, 6, 26);
-        else { hint_row(12, hy, CHAT_X - 24, g, l, 3, 26); hint_row(12, hy + 26, CHAT_X - 24, g + 3, l + 3, 3, 26); }   /* 3 + 3 */
-    }
     if (!wide && nvods && !watching_vod) {
-        int k, sy = y + 60, sh = hy - 30 - sy;
+        int k, sy = y + bh + 10, sh = hy - 32 - sy;
         if (sh > 64) sh = 64;
         if (sh >= 30) {
             gfx_text(&font_small, 14, sy - 2, T("Videos recientes"), C_DIM);

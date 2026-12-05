@@ -39,8 +39,9 @@ static void hint_glyph(int x, int cy, int g) {
 }
 static int hint_item_w(int g, const char *lab) { return hint_glyph_w(g) + 6 + gfx_text_w(&font_small, lab); }
 /* barra de ayuda: n pares (glifo, texto). Si no entra en una linea, sigue en otra. Devuelve el alto usado. */
+static int hint_gap = 18;   /* smart tv: el reproductor lo achica para que la ayuda entre en una linea */
 static int hint_row(int x, int y, int w, const int *g, const char *const *lab, int n, int lh) {
-    int i, cx = x, cy = y + lh / 2, gap = 18, rows = 1;
+    int i, cx = x, cy = y + lh / 2, gap = hint_gap, rows = 1;
     for (i = 0; i < n; i++) {
         int iw = hint_item_w(g[i], lab[i]);
         if (cx > x && cx + iw > x + w) { cx = x; cy += lh; rows++; }
