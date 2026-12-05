@@ -103,6 +103,11 @@ u32  sui_text_view(const char *title, const char *help, const char *text);
 void sui_message(const char *title, const char *text);
 int sui_text_input_ex(const char*,const char*,char*,int,const char*,const char*);
 int  sui_text_input(const char *title, const char *hint, char *buf, int max);
+/* Smart TV (prototipo): teclado acoplado a la izquierda de Buscar, mismos controles */
+int  sui_text_input_dock(const char *placeholder, char *buf, int max, int x, int y, int w, int h);
+void sui_kb_dock_draw(int x, int y, int w, int h, const char *buf, const char *placeholder, int active);
+extern int sui_kb_dock_active;
+extern int sui_kb_dock_exit;              /* smart tv: el teclado de Buscar se cerro para ir al contenido (1 puntero+A, 2 cruceta) */
 int  sui_confirm(const char *title, const char *text);
 
 /* ---- http.c ---- */
@@ -262,6 +267,7 @@ const kimg_t *thumb_get(const char *path); /* NULL si todavia no esta; la pide *
 void thumbs_flush(void);                  /* cambia el servidor: vaciar */
 int  thumbs_pending(void);
 void thumbs_frame(void);
+unsigned thumbs_ready_gen(void);
 
 /* ---- reproductor (tvplayer.c) ---- */
 enum { TP_IDLE = 0, TP_CONNECTING, TP_BUFFERING, TP_PLAYING, TP_ERROR, TP_ENDED };

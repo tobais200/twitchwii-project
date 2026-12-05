@@ -206,6 +206,19 @@ u32 in_poll(void) {
         in_ptr.virt = 1;
     }
     if (!forced && wd && wd->ir.valid) in_ptr.virt = 0;
+    /* smart tv: la cruceta esconde el puntero IR (aunque siga apuntando a la tele / el mouse
+       siga encima de Dolphin) para que el foco se vea y A actue sobre lo enfocado; vuelve
+       apenas el puntero se mueve ~16 px. Sin esto, con el puntero en pantalla la cruceta
+       movia un foco invisible y A no hacia nada. */
+    {
+        static int dp_hide = 0; static float hx = 0, hy = 0;
+        if (!forced && wd && wd->ir.valid && in_ptr.valid) {
+            if (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
+                if (!dp_hide) { hx = vx; hy = vy; } dp_hide = 1;
+            } else if (dp_hide && (fabsf(vx - hx) > 16 || fabsf(vy - hy) > 16)) dp_hide = 0;
+            if (dp_hide) in_ptr.valid = 0;
+        } else if (!(wd && wd->ir.valid)) dp_hide = 0;
+    }
 #ifdef POLL_DEMO
     in_ptr.valid = 0;   /* capturas de prueba: solo botones (sin puntero IR) */
 #endif
