@@ -882,6 +882,8 @@ static void anim_strain_update(void) {
 /* smart tv: indicador "Cargando / Buscando..." bien visible (como KickWii); mientras se ve, el video no se dibuja */
 static void draw_wait_pill(int cx, int cy) {
     const char *st = tp_status();
+    /* ya reproduciendo pero sin el primer cuadro nuevo (p. ej. descartando hasta el punto buscado): no decir "Reproduciendo" */
+    if (tp_state() == TP_PLAYING && !strstr(st, "...")) st = T("Cargando...");
     int w = gfx_text_w(&font_bold, st) + 76, h = 52;
     if (w < 200) w = 200;
     int x = cx - w / 2, y = cy - h / 2;
@@ -912,7 +914,9 @@ static int watch_frame(int input) {
                 const kimg_t *th = thumb_get(pinfo.thumb);
                 if (th) { gfx_blit_scaled(th->px, th->w, th->h, 0, 0, vw, vh); gfx_rect_a(0, 0, vw, vh, 0, 150); }
                 if (tp_state() == TP_PLAYING && !wait) { gfx_text_c(&font_bold, vw / 2, vh / 2 - 10, T("Solo audio"), C_DIM); draw_vu(vw / 2 - 100, vh / 2 + 14, 200, 10); }
-                else if (tp_state() != TP_ERROR) { if (tp_paused()) { gfx_icon(IC_PAUSE, vw / 2, vh / 2 - 8, 26, C_DIM); gfx_text_c(&font_small, vw / 2, vh / 2 + 16, tp_status(), C_DIM); } else draw_wait_pill(vw / 2, vh / 2); }
+                else if (tp_state() != TP_ERROR) { if (tp_paused()) { gfx_icon(IC_PAUSE, vw / 2, vh / 2 - 8, 26, C_DIM); gfx_text_c(&font_small, vw / 2, vh / 2 + 16, tp_status(), C_DIM); }
+                    else if (tp_state() == TP_ENDED) { gfx_icon(IC_PLAY, vw / 2, vh / 2 - 8, 26, C_DIM); text_bold(&font_bold, vw / 2 - gfx_text_w(&font_bold, tp_status()) / 2, vh / 2 + 14, tp_status(), C_TEXT); }   /* fin: sin spinner */
+                    else draw_wait_pill(vw / 2, vh / 2); }
                 else gfx_text_c(&font_small, vw / 2, vh / 2, tp_error(), C_LIVE);
             }
             draw_info_panel(vh);
@@ -944,6 +948,7 @@ static int watch_frame(int input) {
             draw_vu(SCR_W / 2 - 120, 260, 240, 14);
         } else if (tp_state() != TP_ERROR) {
             if (tp_paused()) { gfx_icon(IC_PAUSE, SCR_W / 2, 230, 30, C_DIM); gfx_text_c(&font_small, SCR_W / 2, 262, tp_status(), C_DIM); }
+            else if (tp_state() == TP_ENDED) { gfx_icon(IC_PLAY, SCR_W / 2, 230, 30, C_DIM); text_bold(&font_bold, SCR_W / 2 - gfx_text_w(&font_bold, tp_status()) / 2, 256, tp_status(), C_TEXT); }   /* fin: sin spinner */
             else draw_wait_pill(SCR_W / 2, 240);
         }
         draw_osd();
