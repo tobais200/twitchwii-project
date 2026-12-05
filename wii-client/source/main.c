@@ -913,7 +913,11 @@ static int watch_frame(int input) {
             if (!has) {
                 const kimg_t *th = thumb_get(pinfo.thumb);
                 if (th) { gfx_blit_scaled(th->px, th->w, th->h, 0, 0, vw, vh); gfx_rect_a(0, 0, vw, vh, 0, 150); }
-                if (tp_state() == TP_PLAYING && !wait) { gfx_text_c(&font_bold, vw / 2, vh / 2 - 10, T("Solo audio"), C_DIM); draw_vu(vw / 2 - 100, vh / 2 + 14, 200, 10); }
+                if (tp_state() == TP_PLAYING && !wait) {
+#ifdef STV_DEMO
+                    dlog("DBG: cartel Solo audio (chat)");
+#endif
+                    gfx_text_c(&font_bold, vw / 2, vh / 2 - 10, T("Solo audio"), C_DIM); draw_vu(vw / 2 - 100, vh / 2 + 14, 200, 10); }
                 else if (tp_state() != TP_ERROR) { if (tp_paused()) { gfx_icon(IC_PAUSE, vw / 2, vh / 2 - 8, 26, C_DIM); gfx_text_c(&font_small, vw / 2, vh / 2 + 16, tp_status(), C_DIM); }
                     else if (tp_state() == TP_ENDED) { gfx_icon(IC_PLAY, vw / 2, vh / 2 - 8, 26, C_DIM); text_bold(&font_bold, vw / 2 - gfx_text_w(&font_bold, tp_status()) / 2, vh / 2 + 14, tp_status(), C_TEXT); }   /* fin: sin spinner */
                     else draw_wait_pill(vw / 2, vh / 2); }
@@ -943,7 +947,10 @@ static int watch_frame(int input) {
         gfx_clear(0x000000);
         const kimg_t *th = thumb_get(pinfo.thumb);
         if (th) { gfx_blit_scaled(th->px, th->w, th->h, 0, 60, SCR_W, 360); gfx_rect_a(0, 60, SCR_W, 360, 0, 150); }
-        if (tp_state() == TP_PLAYING && !tp_has_video()) {
+        if (tp_state() == TP_PLAYING && !tp_has_video() && !wait) {
+#ifdef STV_DEMO
+            dlog("DBG: cartel Solo audio (pantalla completa)");
+#endif
             gfx_text_c(&font_bold, SCR_W / 2, 230, T("Solo audio"), C_DIM);
             draw_vu(SCR_W / 2 - 120, 260, 240, 14);
         } else if (tp_state() != TP_ERROR) {

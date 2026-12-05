@@ -90,6 +90,7 @@ static volatile long long net_bytes = 0;
 static volatile int has_audio = 0, has_video = 0, stream_w = 0, stream_h = 0;
 static volatile int nframes = 0, ndropped = 0, nshown = 0;
 static volatile int wait_pic = 0;   /* abriendo / buscando: todavia no se mostro un cuadro nuevo */
+static u64 wait_t = 0;               /* cuando empezo esa espera */
 volatile u32 tp_dec_us = 0;
 static double fps_val = 0;
 static int fps_cnt = 0; static u64 fps_t = 0;
@@ -1242,7 +1243,7 @@ void tp_stop(void) {
     join_and_clean();
     pstate = TP_IDLE; abort_req = 0; wd_phase = 0; n_restart = 0; restart_streak = 0;
     paused = 0; pause_seen = 0; live_delay = 0; seek_target = seek_disp = -1; seek_base = skip_rel = 0; vod_total = 0;
-    nframes = ndropped = nshown = 0; wait_pic = 1;
+    nframes = ndropped = nshown = 0; wait_pic = 1; wait_t = gettime();
     net_bytes = 0; variant_info[0] = 0; pstatus[0] = 0;
 }
 
@@ -1262,7 +1263,7 @@ int tp_play(const char *url, int vmode) {
         char h[96]; dlog_host(purl, h, sizeof(h));
         dlog("player: play %s (limite %dp, renovable %d, modo %d, vod %d)", h, lim_h, refresh_api[0] != 0, vmode, vod_mode);
     }
-    pstate = TP_CONNECTING; wait_pic = 1;
+    pstate = TP_CONNECTING; wait_pic = 1; wait_t = gettime();
     if (!sh_net_ready()) { snprintf(perr, sizeof(perr), T("La red no está disponible.")); pstate = TP_ERROR; return 0; }
     play_t0 = last_show_t = last_clk_move = last_seg_t = restart_ok_t = gettime();
     if (!start_threads()) {
@@ -1347,14 +1348,16 @@ static void soft_restart(const char *st) {
     if (paused) { paused = 0; if (voice_on) ASND_PauseVoice(0, 0); }
     snprintf(pstatus, sizeof(pstatus), "%s", st);
     abort_req = 1; wd_phase = 1; wd_t = gettime() - (u64)secs_to_ticks(1); pstate = TP_CONNECTING;
-    wait_pic = 1;
+    wait_pic = 1; wait_t = gettime();
 }
 /* smart tv (igual que KickWii): indicador de carga mientras abre o busca, hasta el primer cuadro nuevo */
 int tp_waiting(void) {
     if (paused || pstate == TP_IDLE || pstate == TP_ERROR || pstate == TP_ENDED) return 0;
     if (pstate == TP_CONNECTING || pstate == TP_BUFFERING) return 1;
     if (seek_disp >= 0) { tp_position(); if (seek_disp >= 0) return 1; }
-    return wait_pic && has_video && cur_vmode != VM_AUDIO;
+    /* sin el primer cuadro nuevo todavia: indicador (y no "Solo audio", que al buscar al final de un VOD aparecia un
+     * instante); si a los 6 s sigue sin pista de video, es de verdad solo audio */
+    return wait_pic && cur_vmode != VM_AUDIO && (has_video || ticks_to_millisecs(gettime() - wait_t) < 6000);
 }
 double tp_live_delay(void) {
     double d = live_delay;
