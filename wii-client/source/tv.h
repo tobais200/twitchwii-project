@@ -301,6 +301,16 @@ int   tp_frames(void);
 int   tp_dropped(void);
 long long tp_bytes(void);
 extern volatile u32 tp_dec_us;
+/* smart tv: pausa, volver al vivo, buscar en VOD/clip, calidad */
+int    tp_paused(void);
+void   tp_pause(int on);
+double tp_live_delay(void);   /* segundos detras del vivo (por pausas) */
+void   tp_go_live(void);
+double tp_duration(void);     /* VOD/clip: duracion total (0 si no se sabe) */
+double tp_position(void);     /* VOD/clip: posicion actual */
+void   tp_seek(double t);
+void   tp_set_quality(int q); /* 0 automatica, 1 liviana (160p), 2 solo audio */
+int    tp_quality(void);
 
 /* ---- video -> pantalla (gfx.c) ---- */
 void gfx_video_to_canvas(const tv_pic_t *p, int x, int y, int w, int h, int y0, int y1);

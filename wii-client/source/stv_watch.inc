@@ -70,32 +70,116 @@ static void draw_chat_panel(void) {
         if (ui_click(fx, fy, fw, fh)) chat_write_pressed = 1;
     }
 }
-/* barra de control debajo del video (solo indica: los botones son los de siempre) */
+/* barra de control debajo del video. Smart TV: cada control se puede usar con el puntero + A
+   (resalta al pasar): pausa, silencio, volumen (clic o arrastrar), volver al vivo, chat, pantalla
+   completa y la pastilla de calidad; en VOD/clip la barra de progreso (clic o arrastrar y soltar).
+   Los botones de siempre siguen igual (ver la barra de ayuda). */
+static int ctrl_act = 0; static double ctrl_val = 0;
+enum { CA_PAUSE = 1, CA_MUTE, CA_VOL, CA_LIVE, CA_CHAT, CA_FULL, CA_QUAL, CA_SEEK, CA_VOD };
+static int seek_drag = 0; static double drag_frac = 0;
+static int ctl_box(int cx, int cy, int bw, int bh, int act) {   /* zona de un icono: resalte y clic */
+    int x = cx - bw / 2, y = cy - bh / 2, hov = ui_hover(x, y, bw, bh);
+    if (hov) gfx_rrect(x, y, bw, bh, 6, (in_ptr.held & WPAD_BUTTON_A) ? 0x46464E : 0x34343B, 255);
+    if (ui_click(x, y, bw, bh)) ctrl_act = act;
+    return hov;
+}
+static void fmt_pos(double t, char *o, int sz) { fmt_dur(t < 0 ? 0 : (int)t, o, sz); }
+static char seek_tip[24]; static int seek_tip_x, seek_tip_y;
 static void draw_ctrl_bar(int x, int y, int w, int h, int fullscreen) {
     char up[24], q[64];
-    int cy = y + h / 2, playing_now = tp_state() == TP_PLAYING;
+    seek_tip[0] = 0;
+    int cy = y + h / 2, st = tp_state(), paused = tp_paused();
     gfx_rect(x, y, w, h, 0x111114);
-    gfx_rect(x, y, w, 3, 0x2C2C31);
-    if (!watching_vod) gfx_rect(x, y, w / 14, 3, C_LIVE);
-    gfx_icon(playing_now ? IC_PAUSE : IC_PLAY, x + 22, cy + 1, 16, 0xFFFFFF);
-    gfx_icon(IC_VOLUP, x + 54, cy + 1, 16, 0xFFFFFF);
-    int vb = 54, vv = tp_volume() * vb / 255;
-    gfx_rrect(x + 68, cy - 2, vb, 4, 2, 0x3A3A40, 255);
-    gfx_rrect(x + 68, cy - 2, vv < 4 ? 4 : vv, 4, 2, C_ACCENT, 255);
-    int tx = x + 68 + vb + 16;
+    if (watching_vod) {
+        /* progreso del VOD/clip: clic o arrastrar y soltar para ir a ese punto */
+        double dur = tp_duration() > 0 ? tp_duration() : (pvod.length > 0 ? pvod.length : 0), pos = tp_position();
+        int bx = x + 10, bwid = w - 20, hov = dur > 0 && ui_hover(x, y - 5, w, 12);
+        if (hov && (UI.down & WPAD_BUTTON_A) && !UI.consumed) { seek_drag = 1; UI.consumed = 1; }
+        if (seek_drag) {
+            if (in_ptr.valid) { drag_frac = (in_ptr.x - bx) / (double)bwid; if (drag_frac < 0) drag_frac = 0; if (drag_frac > 1) drag_frac = 1; }
+            if (!(in_ptr.held & WPAD_BUTTON_A)) { seek_drag = 0; ctrl_act = CA_SEEK; ctrl_val = drag_frac * dur; }
+        }
+        double fr = seek_drag ? drag_frac : (dur > 0 ? pos / dur : 0);
+        if (fr < 0) fr = 0; if (fr > 1) fr = 1;
+        int th = hov || seek_drag ? 6 : 3, fx = bx + (int)(bwid * fr);
+        gfx_rect(x, y, w, 3, 0x2C2C31);
+        gfx_rrect(bx, y, bwid, th, th / 2, 0x3A3A40, 255);
+        gfx_rrect(bx, y, fx - bx < th ? th : fx - bx, th, th / 2, C_ACCENT, 255);
+        if (hov || seek_drag) {
+            /* perilla y hora del punto (dentro de la fila de controles: arriba de la barra ya es video) */
+            int px = seek_drag ? fx : in_ptr.x;
+            double at = seek_drag ? drag_frac * dur : (px - bx) / (double)bwid * dur;
+            if (at < 0) at = 0; if (at > dur) at = dur;
+            gfx_circle(fx, y + th / 2, 6, 0xFFFFFF, 255);
+            if (!seek_drag) gfx_rect(px, y, 2, th + 3, 0xFFFFFF);
+            fmt_pos(at, seek_tip, sizeof(seek_tip)); seek_tip_x = px; seek_tip_y = y + th + 2;
+        }
+    } else {
+        gfx_rect(x, y, w, 3, 0x2C2C31);
+        gfx_rect(x, y, w / 14, 3, C_LIVE);
+    }
+    /* pausa / reanudar */
+    ctl_box(x + 22, cy + 1, 30, h - 8, CA_PAUSE);
+    gfx_icon(paused || (st != TP_PLAYING && st != TP_BUFFERING && st != TP_CONNECTING) ? IC_PLAY : IC_PAUSE, x + 22, cy + 1, 16, 0xFFFFFF);
+    /* volumen: icono = silencio; barra = clic o arrastrar */
+    ctl_box(x + 52, cy + 1, 26, h - 8, CA_MUTE);
+    gfx_icon(tp_volume() ? IC_VOLUP : IC_VOLDN, x + 52, cy + 1, 16, tp_volume() ? 0xFFFFFF : C_FAINT);
+    int vb = 54, vx = x + 68, vv = tp_volume() * vb / 255;
+    {
+        int hov = ui_hover(vx - 4, cy - 10, vb + 8, 20);
+        if (hov && (in_ptr.held & WPAD_BUTTON_A)) {
+            int nv = (in_ptr.x - vx) * 255 / vb; if (nv < 0) nv = 0; if (nv > 255) nv = 255;
+            ctrl_act = CA_VOL; ctrl_val = nv; vv = nv * vb / 255;
+            if (UI.down & WPAD_BUTTON_A) UI.consumed = 1;
+        }
+        gfx_rrect(vx, cy - (hov ? 3 : 2), vb, hov ? 6 : 4, 2, 0x3A3A40, 255);
+        gfx_rrect(vx, cy - (hov ? 3 : 2), vv < 4 ? 4 : vv, hov ? 6 : 4, 2, C_ACCENT, 255);
+        if (hov) gfx_circle(vx + vv, cy, 6, 0xFFFFFF, 255);
+    }
+    int tx = vx + vb + 16;
     if (!watching_vod) {
-        fmt_uptime(pinfo.start, up, sizeof(up));
-        gfx_circle(tx + 4, cy + 1, 4, C_LIVE, 255);
-        gfx_text(&font_small, tx + 14, cy - font_small.line_h / 2 + 1, up[0] ? up : T("EN VIVO"), 0xFFFFFF);
-    } else gfx_text(&font_small, tx, cy - font_small.line_h / 2 + 1, watching_clip ? T("Clip") : T("VOD"), 0xFFFFFF);
-    /* derecha: calidad / modo (pastilla), pantalla completa (+), chat (+) */
+        double dl = tp_live_delay();
+        if (dl >= 2 || paused) {
+            /* detras del vivo: pastilla "Ir al vivo" (clic o Abajo) */
+            char t[48], dd[24]; fmt_pos(dl, dd, sizeof(dd));
+            snprintf(t, sizeof(t), "%s  -%s", T("Ir al vivo"), dd);
+            int pw = gfx_text_w(&font_small, t) + 30, hov = ui_hover(tx - 4, cy - 11, pw, 22);
+            gfx_rrect(tx - 4, cy - 11, pw, 22, 11, hov ? 0x3A3A40 : 0x26262C, 255);
+            if (hov) gfx_rframe(tx - 4, cy - 11, pw, 22, 11, 1, C_LIVE, 255);
+            gfx_circle(tx + 8, cy, 4, C_FAINT, 255);
+            gfx_text(&font_small, tx + 18, cy - font_small.line_h / 2 + 1, t, 0xFFFFFF);
+            if (ui_click(tx - 4, cy - 11, pw, 22)) ctrl_act = CA_LIVE;
+        } else {
+            fmt_uptime(pinfo.start, up, sizeof(up));
+            gfx_circle(tx + 4, cy + 1, 4, C_LIVE, 255);
+            gfx_text(&font_small, tx + 14, cy - font_small.line_h / 2 + 1, up[0] ? up : T("EN VIVO"), 0xFFFFFF);
+        }
+    } else {
+        char a[24], b[24], t[64];
+        double dur = tp_duration() > 0 ? tp_duration() : pvod.length;
+        fmt_pos(seek_drag ? drag_frac * dur : tp_position(), a, sizeof(a)); fmt_pos(dur, b, sizeof(b));
+        if (dur > 0) snprintf(t, sizeof(t), "%s / %s", a, b); else snprintf(t, sizeof(t), "%s", a);
+        gfx_text(&font_small, tx, cy - font_small.line_h / 2 + 1, t, 0xFFFFFF);
+    }
+    /* derecha: calidad (pastilla: elegir), pantalla completa, chat */
     snprintf(q, sizeof(q), "%s", watching_vod ? (watching_clip ? T("Clip") : (k_server[0] ? T("VOD transcodificado") : T("VOD directo"))) : (k_server[0] ? pm_name(k_play_mode) : tp_mode_text()));
-    int qw = gfx_text_w(&font_small, q) + 18, qx = x + w - 10 - qw;
-    gfx_rrect(qx, cy - 11, qw, 22, 6, 0x18181B, 255);
-    gfx_rframe(qx, cy - 11, qw, 22, 6, 2, C_ACCENT, 255);
+    int qw = gfx_text_w(&font_small, q) + 18, qx = x + w - 10 - qw, qh = ui_hover(qx, cy - 11, qw, 22);
+    gfx_rrect(qx, cy - 11, qw, 22, 6, qh ? 0x34343B : 0x18181B, 255);
+    gfx_rframe(qx, cy - 11, qw, 22, 6, 2, qh ? C_ACCENT_HI : C_ACCENT, 255);
     gfx_text(&font_small, qx + 9, cy - font_small.line_h / 2 + 1, q, 0xFFFFFF);
+    if (ui_click(qx, cy - 11, qw, 22)) ctrl_act = CA_QUAL;
+    ctl_box(qx - 22, cy + 1, 26, h - 8, CA_FULL);
     fs_icon(qx - 22, cy + 1, 14, fullscreen ? C_ACCENT_HI : 0xFFFFFF);
-    if (!watching_vod) gfx_icon(IC_CHAT, qx - 52, cy + 1, 16, fullscreen ? 0xFFFFFF : C_ACCENT_HI);
+    if (!watching_vod) {
+        ctl_box(qx - 52, cy + 1, 28, h - 8, CA_CHAT);
+        gfx_icon(IC_CHAT, qx - 52, cy + 1, 16, fullscreen ? 0xFFFFFF : C_ACCENT_HI);
+    }
+    if (seek_tip[0]) {   /* hora del punto de la barra (encima de los iconos) */
+        int tw = gfx_text_w(&font_small, seek_tip) + 10, tx2 = seek_tip_x - tw / 2;
+        if (tx2 < x + 2) tx2 = x + 2; if (tx2 + tw > x + w - 2) tx2 = x + w - 2 - tw;
+        gfx_rrect(tx2, seek_tip_y, tw, 18, 4, 0x000000, 240); gfx_rframe(tx2, seek_tip_y, tw, 18, 4, 1, C_ACCENT, 255);
+        gfx_text(&font_small, tx2 + 5, seek_tip_y + 1, seek_tip, 0xFFFFFF);
+    }
 }
 static void draw_info_panel(int vh) {
     const kstream_t *c = &pinfo;
@@ -108,20 +192,21 @@ static void draw_info_panel(int vh) {
        pegado a (o debajo de) la ayuda en 16:9. */
     int hy, hrows = 1;
     {
-        static const int g[] = { HG_B, HG_LR, HG_PLUS, HG_1, HG_MINUS, HG_2 };
-        const char *lf[] = { T("Volver"), T("Volumen"), T("Pantalla completa"), T("Escribir"), T("Seguir"), T("Suscribirse") };
-        const char *ls[] = { T("Volver"), T("Volumen"), T("Completa"), T("Escribir"), T("Seguir"), T("Suscribirse") };
-        const char *const *l = lf; int gap = 18, need = 0, i, hw = CHAT_X - 24;
-        for (i = 0; i < 6; i++) need += hint_item_w(g[i], lf[i]) + gap;
-        if (need - gap > hw) { gap = 12; need = 0; for (i = 0; i < 6; i++) need += hint_item_w(g[i], lf[i]) + gap; }
-        if (need - gap > hw) { l = ls; need = 0; for (i = 0; i < 6; i++) need += hint_item_w(g[i], ls[i]) + gap; }
-        if (need - gap > hw) { hrows = 2; l = lf; gap = 18; }
+        /* smart tv: + Arriba pausa y Abajo vuelve al vivo (8 atajos: si no entran, 2 filas de 4) */
+        static const int g[] = { HG_B, HG_LR, HG_UP, HG_DOWN, HG_PLUS, HG_1, HG_MINUS, HG_2 };
+        const char *lf[] = { T("Volver"), T("Volumen"), tp_paused() ? T("Reanudar") : T("Pausa"), T("Ir al vivo"), T("Pantalla completa"), T("Escribir"), T("Seguir"), T("Suscribirse") };
+        const char *ls[] = { T("Volver"), T("Volumen"), tp_paused() ? T("Reanudar") : T("Pausa"), T("Vivo"), T("Completa"), T("Escribir"), T("Seguir"), T("Suscribirse") };
+        const char *const *l = lf; int gap = 18, need = 0, i, hw = CHAT_X - 24, NH = 8;
+        for (i = 0; i < NH; i++) need += hint_item_w(g[i], lf[i]) + gap;
+        if (need - gap > hw) { gap = 12; need = 0; for (i = 0; i < NH; i++) need += hint_item_w(g[i], lf[i]) + gap; }
+        if (need - gap > hw) { l = ls; need = 0; for (i = 0; i < NH; i++) need += hint_item_w(g[i], ls[i]) + gap; }
+        if (need - gap > hw) { hrows = 2; l = ls; gap = 12; }
         hy = SCR_H - hrows * 26 - 4;
         gfx_rect(0, hy - 4, CHAT_X, SCR_H - hy + 4, C_BG);
         gfx_rect(12, hy - 5, CHAT_X - 24, 1, 0x232328);
         hint_gap = gap;
-        if (hrows == 1) hint_row(12, hy, hw, g, l, 6, 26);
-        else { hint_row(12, hy, hw, g, l, 3, 26); hint_row(12, hy + 26, hw, g + 3, l + 3, 3, 26); }   /* 3 + 3 */
+        if (hrows == 1) hint_row(12, hy, hw, g, l, NH, 26);
+        else { hint_row(12, hy, hw, g, l, NH / 2, 26); hint_row(12, hy + 26, hw, g + NH / 2, l + NH / 2, NH - NH / 2, 26); }   /* 4 + 4 */
         hint_gap = 18;
     }
     int top = vh + CTRL_H, room = hy - 6 - top;       /* alto libre entre la barra de control y la ayuda */
@@ -165,6 +250,8 @@ static void draw_info_panel(int vh) {
                 if (x + 98 > CHAT_X - 8) break;
                 if (im) gfx_blit_scaled_round(im->px, im->w, im->h, x, sy, 98, sh, 4);
                 else gfx_rrect(x, sy, 98, sh, 4, C_PANEL, 255);
+                if (ui_hover(x, sy, 98, sh)) { gfx_rframe(x - 2, sy - 2, 102, sh + 4, 6, 2, C_ACCENT, 255); gfx_icon(IC_PLAY, x + 49, sy + sh / 2, 14, 0xFFFFFF); }
+                if (ui_click(x, sy, 98, sh)) { ctrl_act = CA_VOD; ctrl_val = k; }   /* smart tv: abrir ese video */
             }
         }
     }
@@ -192,16 +279,18 @@ static void draw_osd(void) {
     int hy = OSD_BOT + 26;
     if (!ui_toast_visible()) {
         if (!(watching_clip || watching_vod)) {
-            static const int g[] = { HG_B, HG_LR, HG_PLUS, HG_1, HG_MINUS, HG_2 };
-            const char *l[] = { T("Volver"), T("Volumen"), T("Chat"), T("Escribir"), T("Seguir"), T("Suscribirse") };
+            static const int g[] = { HG_B, HG_LR, HG_UP, HG_DOWN, HG_PLUS, HG_1, HG_MINUS, HG_2 };
+            const char *l[] = { T("Volver"), T("Volumen"), tp_paused() ? T("Reanudar") : T("Pausa"), T("Vivo"), T("Chat"), T("Escribir"), T("Seguir"), T("Suscribirse") };
             int sw = social_btns(MX, -1000, SCR_W - 2 * MX, 22, 1);   /* solo mide (fuera de pantalla) */
             int avail = SCR_W - 2 * MX - sw - 12, n = 0, used = 0;
-            while (n < 6 && used + hint_item_w(g[n], l[n]) <= avail) { used += hint_item_w(g[n], l[n]) + 18; n++; }
+            while (n < 8 && used + hint_item_w(g[n], l[n]) <= avail) { used += hint_item_w(g[n], l[n]) + 18; n++; }
             hint_row(MX, hy, avail, g, l, n, 26);
         } else {
-            static const int g[] = { HG_B, HG_LR, HG_A };
-            const char *l[] = { T("Volver"), T("Volumen"), T("Mostrar/ocultar") };
-            hint_row(MX, hy, SCR_W - 2 * MX, g, l, 3, 26);
+            static const int g[] = { HG_B, HG_LR, HG_UP, HG_1, HG_2, HG_A };
+            const char *l[] = { T("Volver"), T("Volumen"), tp_paused() ? T("Reanudar") : T("Pausa"), T("-10 s"), T("+10 s"), T("Mostrar/ocultar") };
+            int n = 0, used = 0, avail = SCR_W - 2 * MX;
+            while (n < 6 && used + hint_item_w(g[n], l[n]) <= avail) { used += hint_item_w(g[n], l[n]) + 18; n++; }
+            hint_row(MX, hy, avail, g, l, n, 26);
         }
     }
     if (!(watching_clip || watching_vod)) {

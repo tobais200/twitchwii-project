@@ -70,6 +70,20 @@ static char perr[256] = "", pstatus[96] = "";
 static char purl[8192];
 static int vod_mode;static volatile int playlist_complete;
 void tp_set_vod(int vod){vod_mode=vod;}
+/* smart tv: pausa (vivo y VOD), volver al vivo, y en VOD/clip buscar en toda la duracion.
+   Sin DVR: en pausa los hilos se frenan y solo queda lo que ya estaba en las colas (unos segundos);
+   buscar reinicia los hilos desde el segmento que contiene el punto pedido (VOD) o descarta hasta
+   ese punto (clip MP4), asi que no depende de la memoria. */
+static volatile int paused = 0, pause_seen = 0;
+static double pause_clk = 0; static int pause_clk_ok = 0;
+static u64 pause_t0 = 0, unpause_t = 0;
+static double live_delay = 0;                 /* segundos detras del vivo (acumulado en pausa) */
+static volatile double seek_target = -1;      /* VOD: punto pedido (lo toma el hilo de red al empezar) */
+static volatile double seek_disp = -1;        /* lo que muestra la barra mientras se busca */
+static volatile double seek_base = 0, skip_rel = 0;   /* posicion del primer paquete y cuanto descartar */
+static volatile double pts_first = 0; static volatile int pts_first_ok = 0;
+static volatile double vod_total = 0;
+static double seg_dur[16384];
 static lwp_t th_net = LWP_THREAD_NULL, th_dmx = LWP_THREAD_NULL, th_vid = LWP_THREAD_NULL;
 static mutex_t mtx;
 static volatile long long net_bytes = 0;
@@ -206,6 +220,7 @@ static int full_blocks(void) {
 }
 
 static double tp_clock(int *valid) {
+    if (paused) { *valid = pause_clk_ok; return pause_clk; }
     if (has_audio) {
         if (!clk_valid) { *valid = 0; return 0; }
         double e = ticks_to_microsecs(gettime() - clk_t0) / 1e6;
@@ -240,7 +255,7 @@ void tp_init(void) {
 static void push_pcm(const short *p, int frames, double pts) {
     while (frames > 0 && !abort_req) {
         if (blk_state[wr_blk] != B_FREE) {
-            if (!voice_on && full_blocks() >= START_BLK) voice_start();
+            if (!voice_on && !paused && full_blocks() >= START_BLK) voice_start();
             usleep(6000); continue;
         }
         if (wr_fill == 0) { blk_pts[wr_blk] = pts; blk_peak[wr_blk] = 0; }
@@ -256,7 +271,7 @@ static void push_pcm(const short *p, int frames, double pts) {
             wr_blk = (wr_blk + 1) % NBLK;
             wr_fill = 0;
             int fb = full_blocks();
-            if (!voice_on && fb >= START_BLK) { voice_start(); pstate = TP_PLAYING; }
+            if (!voice_on && !paused && fb >= START_BLK) { voice_start(); pstate = TP_PLAYING; }
             else if (voice_on && starved && fb >= 8) {
                 /* el DSP se quedo sin audio: reanudar */
                 int i2;
@@ -591,8 +606,10 @@ static void *net_thread_body(void *arg) {
         int td = 6, endlist = 0, nseg = 0, i;
         long long seq0 = 0;
         static char *seg_uri[16384], *seg_map[16384];
+        double xinf = 0;
         while ((l = next_line(&p))) {
-            if (!strncmp(l, "#EXT-X-TARGETDURATION:", 22)) td = atoi(l + 22);
+            if (!strncmp(l, "#EXTINF:", 8)) xinf = atof(l + 8);
+            else if (!strncmp(l, "#EXT-X-TARGETDURATION:", 22)) td = atoi(l + 22);
             else if (!strncmp(l, "#EXT-X-MEDIA-SEQUENCE:", 22)) seq0 = atoll(l + 22);
             else if (!strncmp(l, "#EXT-X-ENDLIST", 14)) endlist = 1;
             else if (!strncmp(l, "#EXT-X-KEY:", 11) && !strstr(l, "METHOD=NONE")) {
@@ -606,7 +623,7 @@ static void *net_thread_body(void *arg) {
                 map_now = u;
             } else if (l[0] && l[0] != '#') {
                 if(nseg>=16384){snprintf(perr,sizeof(perr),T("Lista HLS demasiado grande para Wii"));free(m.d);goto fail;}
-                seg_map[nseg]=map_now;seg_uri[nseg++]=l;
+                seg_dur[nseg]=xinf>0?xinf:td;xinf=0;seg_map[nseg]=map_now;seg_uri[nseg++]=l;
             }
         }
         if (td < 1) td = 1;
@@ -627,16 +644,27 @@ static void *net_thread_body(void *arg) {
             }
         }
         /* v1.3: el vivo se fue mas alla de lo bajado (la red no da): 2 veces en 1 min -> 160p */
-        if (!vod_mode && next_seq >= 0 && next_seq < seq0) {
+        if (!vod_mode && next_seq >= 0 && next_seq < seq0 && pause_seen) {
+            dlog("hls: tras la pausa el vivo siguio %lld segmentos: salto al vivo", seq0 - next_seq);
+            pause_seen = 0; live_delay = 0;
+        } else if (!vod_mode && next_seq >= 0 && next_seq < seq0) {
             u64 now = gettime();
             dlog("hls: atrasado %lld segmentos, salto al vivo", seq0 - next_seq);
             if (behind_t && ticks_to_millisecs(now - behind_t) < 60000) behind++; else behind = 1;
             behind_t = now;
             if (behind >= 2 && fallback_url[0]) slow = 3;
         }
+        if (!paused && next_seq >= seq0) pause_seen = 0;
+        if (vod_mode == 1 && endlist) { double t = 0; int k; for (k = 0; k < nseg; k++) t += seg_dur[k]; vod_total = t; }
         if (next_seq < 0 || next_seq < seq0 || next_seq > seq0 + nseg + 2) {
             int back = td >= 8 ? 2 : 3;
             next_seq = (vod_mode||endlist)?seq0:seq0+(nseg>back?nseg-back:0);
+            if (vod_mode == 1 && seek_target >= 0) {   /* buscar: empezar en el segmento que contiene el punto */
+                double t = 0, want = seek_target; int k = 0;
+                while (k < nseg - 1 && t + seg_dur[k] <= want) t += seg_dur[k++];
+                next_seq = seq0 + k; seek_base = t; skip_rel = want - t; seek_target = -1;
+                dlog("vod: buscar %.1f s -> segmento %d (%.1f s), descartar %.1f s", want, k, t, skip_rel);
+            }
         }
         int got = 0, need_master = 0;
         for (i = (int)(next_seq - seq0); i < nseg && !abort_req; i++) {
@@ -700,7 +728,7 @@ static void *net_thread_body(void *arg) {
                o se muestran menos de 4 cuadros/s, la Wii no llega con 360p: bajar a 160p */
             if (fallback_url[0] && has_video && pstate == TP_PLAYING) {
                 u64 now = gettime();
-                if (ticks_to_millisecs(now - last_pic_call) > 300) cpu_t = 0;   /* menu abierto: no medir */
+                if (ticks_to_millisecs(now - last_pic_call) > 300 || paused || (unpause_t && ticks_to_millisecs(now - unpause_t) < 4000)) cpu_t = 0;   /* menu abierto o pausa: no medir */
                 else if (!cpu_t) { cpu_t = now; cpu_d0 = ndropped; cpu_f0 = nframes; cpu_s0 = nshown; }
                 else if (ticks_to_millisecs(now - cpu_t) >= 8000) {
                     int dd = ndropped - cpu_d0, ff = nframes - cpu_f0, ss = nshown - cpu_s0;
@@ -842,11 +870,21 @@ static void *dmx_thread_body(void *arg) {
         /* reapertura: el audio se conserva si los parametros son iguales (ver abajo) */
         opened++; (void)opened;
         if (pstate != TP_ERROR && pstate != TP_PLAYING) { snprintf(pstatus, sizeof(pstatus), T("Llenando buffer...")); pstate = TP_BUFFERING; }
+        if (vod_mode == 2 && fc->duration > 0) vod_total = fc->duration / (double)AV_TIME_BASE;
         while (!abort_req) {
+            while (paused && !abort_req && pstate == TP_PLAYING) usleep(10000);   /* pausa: no leer mas */
             int r = av_read_frame(fc, pk);
             if (r < 0) break;
             AVStream *st = (pk->stream_index < (int)fc->nb_streams) ? fc->streams[pk->stream_index] : NULL;
             if (!st) { av_packet_unref(pk); continue; }
+            if (vod_mode && (pk->pts != AV_NOPTS_VALUE || pk->dts != AV_NOPTS_VALUE)) {
+                double pp = (pk->pts != AV_NOPTS_VALUE ? pk->pts : pk->dts) * av_q2d(st->time_base);
+                if (!pts_first_ok) { pts_first = pp; pts_first_ok = 1; }
+                if (skip_rel > 0.05 && pp < pts_first + skip_rel) {   /* buscar: descartar hasta el punto (el video sigue desde una clave) */
+                    vq_needkey = 1;
+                    av_packet_unref(pk); continue;
+                }
+            }
             int ct = st->codecpar->codec_type;
             if (ai < 0 && ct == AVMEDIA_TYPE_AUDIO && ac && ac->codec_id == st->codecpar->codec_id && ac->sample_rate == st->codecpar->sample_rate &&
                 ac->ch_layout.nb_channels == st->codecpar->ch_layout.nb_channels && ac->extradata_size == st->codecpar->extradata_size &&
@@ -976,7 +1014,7 @@ static void *vid_thread_body(void *arg) {
     long long dec_gen = -1;
     (void)arg;
     while (!abort_req) {
-        if (vq_r == vq_w) { usleep(4000); continue; }
+        if (vq_r == vq_w || paused) { usleep(4000); continue; }
         AVPacket *pk = vq[vq_r];
         vq[vq_r] = NULL;
         LWP_MutexLock(mtx); vq_bytes -= pk->size; LWP_MutexUnlock(mtx);
@@ -1067,7 +1105,7 @@ static void join_and_clean(void) {
     if (vpar) avcodec_parameters_free(&vpar);
     for (i = 0; i < NPIC; i++) pic_state[i] = P_FREE;
     cur_pic = -1; anchor_ok = 0;
-    net_eof = 0; playlist_complete = 0;
+    net_eof = 0; playlist_complete = 0; pts_first_ok = 0;
     has_audio = has_video = 0; stream_w = stream_h = 0;
     fps_val = 0; fps_cnt = 0; fps_t = 0;
 }
@@ -1110,6 +1148,7 @@ static void wd_tick(void) {
             }
         }
     }
+    if (paused) { last_show_t = last_clk_move = last_seg_t = now; return; }
     if (vod_mode || cur_vmode == VM_AUDIO) { last_show_t = last_clk_move = now; return; }
     u32 since_start = ticks_to_millisecs(now - play_t0);
     if (pstate == TP_CONNECTING || pstate == TP_BUFFERING) {
@@ -1200,6 +1239,7 @@ void tp_stop(void) {
     wait_threads(8000);
     join_and_clean();
     pstate = TP_IDLE; abort_req = 0; wd_phase = 0; n_restart = 0; restart_streak = 0;
+    paused = 0; pause_seen = 0; live_delay = 0; seek_target = seek_disp = -1; seek_base = skip_rel = 0; vod_total = 0;
     nframes = ndropped = nshown = 0;
     net_bytes = 0; variant_info[0] = 0; pstatus[0] = 0;
 }
@@ -1237,10 +1277,12 @@ const char *tp_status(void) {
     case TP_IDLE: return T("Detenido");
     case TP_CONNECTING: return pstatus[0] ? pstatus : T("Conectando...");
     case TP_BUFFERING: {
+        if (paused) return T("En pausa");
         int fb = full_blocks();
         snprintf(s, sizeof(s), T("Cargando %d%%"), has_audio ? (fb * 100 / START_BLK > 99 ? 99 : fb * 100 / START_BLK) : 50);
         return s; }
-    case TP_PLAYING: return vod_mode==2?T("Reproduciendo clip"):vod_mode?T("Reproduciendo VOD"):T("En vivo");
+    case TP_PLAYING: if (paused) return T("En pausa"); if (seek_disp >= 0) return T("Buscando...");
+        return vod_mode==2?T("Reproduciendo clip"):vod_mode?T("Reproduciendo VOD"):(live_delay >= 2 ? T("Detr\xc3\xa1s del vivo") : T("En vivo"));
     case TP_ENDED:return vod_mode==2?T("Fin del clip"):T("Fin del VOD");
     case TP_ERROR: return T("Error");
     }
@@ -1276,3 +1318,77 @@ void tp_stats(char *o, int sz) {
     { size_t l = strlen(o); if ((int)l < sz) snprintf(o + l, sz - l, "  reopen %d", n_soft_reopen); }
 #endif
 }
+
+/* ================================================================== smart tv: pausa / vivo / buscar */
+int tp_paused(void) { return paused; }
+void tp_pause(int on) {
+    on = !!on;
+    if (on == paused || pstate == TP_IDLE || pstate == TP_ERROR || pstate == TP_ENDED) return;
+    if (on) {
+        int v = 0; pause_clk = tp_clock(&v); pause_clk_ok = v; pause_t0 = gettime();
+        if (voice_on) ASND_PauseVoice(0, 1);
+        paused = 1; pause_seen = 1;
+        dlog("player: pausa (%.1f s)", pause_clk);
+    } else {
+        u64 now = gettime(), dt = now - pause_t0;
+        if (!vod_mode) live_delay += ticks_to_microsecs(dt) / 1e6;
+        clk_t0 += dt; anchor_t += dt;
+        last_show_t = last_clk_move = last_seg_t = now; unpause_t = now;
+        paused = 0;
+        if (voice_on) ASND_PauseVoice(0, 0);
+        dlog("player: reanudar (detras del vivo %.0f s)", live_delay);
+    }
+}
+/* reinicia los hilos sin contar como falla (volver al vivo, buscar, cambiar calidad) */
+static void soft_restart(const char *st) {
+    if (pstate == TP_IDLE) return;
+    if (paused) { paused = 0; if (voice_on) ASND_PauseVoice(0, 0); }
+    snprintf(pstatus, sizeof(pstatus), "%s", st);
+    abort_req = 1; wd_phase = 1; wd_t = gettime() - (u64)secs_to_ticks(1); pstate = TP_CONNECTING;
+}
+double tp_live_delay(void) {
+    double d = live_delay;
+    if (paused && !vod_mode) d += ticks_to_microsecs(gettime() - pause_t0) / 1e6;
+    return d;
+}
+void tp_go_live(void) {
+    if (vod_mode) return;
+    live_delay = 0; pause_seen = 0;
+    soft_restart(T("Volviendo al vivo..."));
+    dlog("player: volver al vivo");
+}
+double tp_duration(void) { return vod_mode ? vod_total : 0; }
+double tp_position(void) {
+    if (!vod_mode) return 0;
+    if (seek_disp >= 0) {
+        int v = 0; double c = tp_clock(&v);
+        if (pstate == TP_PLAYING && v && pts_first_ok && c >= pts_first + skip_rel - 0.5) seek_disp = -1;
+        else return seek_disp;
+    }
+    int v = 0; double c = tp_clock(&v);
+    if (!v || !pts_first_ok) return seek_base + skip_rel;
+    double p = seek_base + (c - pts_first);
+    if (p < 0) p = 0;
+    if (vod_total > 0 && p > vod_total) p = vod_total;
+    return p;
+}
+void tp_seek(double t) {
+    if (!vod_mode || pstate == TP_IDLE) return;
+    if (t < 0) t = 0;
+    if (vod_total > 1 && t > vod_total - 1) t = vod_total - 1;
+    seek_disp = t;
+    if (vod_mode == 2) { seek_base = 0; skip_rel = t; }
+    else { seek_target = t; seek_base = t; skip_rel = 0; }
+    if (pstate == TP_ENDED) { pstate = TP_CONNECTING; wd_phase = 1; wd_t = gettime() - (u64)secs_to_ticks(1); abort_req = 1; snprintf(pstatus, sizeof(pstatus), "%s", T("Buscando...")); }
+    else soft_restart(T("Buscando..."));
+    dlog("player: buscar %.1f s (de %.0f)", t, vod_total);
+}
+/* calidad: 0 automatica (hasta el limite), 1 liviana (160p), 2 solo audio */
+void tp_set_quality(int q) {
+    double pos = vod_mode ? tp_position() : 0;
+    lowq = q == 1; cur_vmode = q == 2 ? VM_AUDIO : VM_AUTO;
+    if (vod_mode) tp_seek(pos);
+    else { live_delay = 0; soft_restart(T("Cambiando calidad...")); }
+    dlog("player: calidad %d", q);
+}
+int tp_quality(void) { return cur_vmode == VM_AUDIO ? 2 : (lowq ? 1 : 0); }

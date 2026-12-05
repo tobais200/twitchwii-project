@@ -26,7 +26,7 @@ static void sel_tile(int x, int y, int w, int h) {
     gfx_rframe(x, y, w, h, 9, 3, C_ACCENT, 255);
 }
 /* glifos de la barra de ayuda (mando de Wii) */
-enum { HG_A = 1, HG_B, HG_1, HG_2, HG_PLUS, HG_MINUS, HG_DPAD, HG_LR, HG_HOME };
+enum { HG_A = 1, HG_B, HG_1, HG_2, HG_PLUS, HG_MINUS, HG_DPAD, HG_LR, HG_HOME, HG_UP, HG_DOWN };
 static int hint_glyph_w(int g) { return g == HG_LR ? 26 : 20; }
 static void hint_glyph(int x, int cy, int g) {
     const char *t = g == HG_A ? "A" : g == HG_B ? "B" : g == HG_1 ? "1" : g == HG_2 ? "2" : NULL;
@@ -34,6 +34,11 @@ static void hint_glyph(int x, int cy, int g) {
     if (g == HG_PLUS) { gfx_circle(x + 10, cy, 9, 0xEFEFF1, 255); gfx_rect(x + 5, cy - 1, 10, 3, 0x0E0E10); gfx_rect(x + 9, cy - 5, 3, 10, 0x0E0E10); return; }
     if (g == HG_MINUS) { gfx_circle(x + 10, cy, 9, 0xEFEFF1, 255); gfx_rect(x + 5, cy - 1, 10, 3, 0x0E0E10); return; }
     if (g == HG_DPAD) { gfx_rect(x + 7, cy - 9, 6, 18, 0xEFEFF1); gfx_rect(x + 1, cy - 3, 18, 6, 0xEFEFF1); gfx_rect(x + 9, cy - 1, 2, 2, 0x55555C); return; }
+    if (g == HG_UP || g == HG_DOWN) {   /* cruceta con el brazo de arriba / abajo resaltado */
+        gfx_rect(x + 7, cy - 9, 6, 18, 0x6A6A72); gfx_rect(x + 1, cy - 3, 18, 6, 0x6A6A72);
+        if (g == HG_UP) gfx_rect(x + 7, cy - 9, 6, 8, 0xFFFFFF); else gfx_rect(x + 7, cy + 1, 6, 8, 0xFFFFFF);
+        return;
+    }
     if (g == HG_LR) { gfx_tri(x + 1, cy, x + 10, cy - 7, x + 10, cy + 7, 0xEFEFF1); gfx_tri(x + 25, cy, x + 16, cy - 7, x + 16, cy + 7, 0xEFEFF1); return; }
     if (g == HG_HOME) { gfx_circle(x + 10, cy, 9, 0xEFEFF1, 255); gfx_tri(x + 4, cy, x + 10, cy - 6, x + 16, cy, 0x0E0E10); gfx_rect(x + 6, cy, 8, 5, 0x0E0E10); }
 }
@@ -520,10 +525,15 @@ static int s_act = 0, s_arg = 0;
 /* smart tv: fila de abajo = transmisiones en vivo del resultado o, sin busqueda, directos destacados del
    inicio. rsel recorre canales -> categorias -> esa fila (cruceta); s_ncat / s_nlive = lo que se dibujo. */
 static const kstream_t *s_live[8]; static int s_nlive = 0, s_ncat = 0;
+/* scroll vertical del panel de resultados (la fila de directos quedaba debajo de la barra de ayuda):
+   sigue al foco de la cruceta y, con el puntero, se mueve al acercarse al borde de abajo / arriba */
+static int s_vy = 0, s_vy_t = 0; static char s_vq[64] = "";
 static void draw_search(void) {
     int i, wide = gfx_widescreen();
     gfx_clear(C_BG);
-    int rx = KBD_X + KBD_W + 22, rw = SCR_W - MX - rx, y = TOP_H + 6;
+    if (strcmp(s_vq, search_q)) { snprintf(s_vq, sizeof(s_vq), "%s", search_q); s_vy = s_vy_t = 0; }
+    int rx = KBD_X + KBD_W + 22, rw = SCR_W - MX - rx, y = TOP_H + 6 - s_vy;
+    int r_top[3] = { 0, 0, 0 }, r_bot[3] = { 0, 0, 0 };   /* filas en coordenadas sin scroll */
     u32 save = UI.down;
     if (in_ptr.valid && (in_ptr.y < TOP_H || in_ptr.y >= CONTENT_B)) UI.down &= ~WPAD_BUTTON_A;
     sui_kb_dock_draw(KBD_X, KBD_Y, KBD_W, KBD_H, search_q, T("Canal o categor\xc3\xad" "a"), 0);
@@ -533,7 +543,9 @@ static void draw_search(void) {
     }
     int extra = valid_login(search_q) ? 1 : 0, n = results.n + extra;
     int kbd_on = sui_kb_dock_active;
+    int pin = !in_ptr.valid || (in_ptr.y >= TOP_H && in_ptr.y < CONTENT_B);   /* puntero dentro del area visible */
     s_ncat = 0; s_nlive = 0;
+    gfx_clip(rx - 10, TOP_H, SCR_W - rx + 10, CONTENT_B - TOP_H);
     if (!search_q[0]) {
         gfx_icon(IC_SEARCH, rx + rw / 2, TOP_H + 70, 40, C_PANEL2);
         gfx_text_c(&font_title, rx + rw / 2, TOP_H + 104, T("Busc\xc3\xa1 canales y categor\xc3\xad" "as"), C_TEXT);
@@ -542,6 +554,7 @@ static void draw_search(void) {
     } else {
         /* canales: fila de avatares redondos */
         char t[96];
+        r_top[0] = y + s_vy;
         text_bold(&font_bold, rx, y, T("Canales"), 0xFFFFFF);
         snprintf(t, sizeof(t), T("Resultados para \"%s\""), search_q);
         gfx_text_fit(&font_small, rx + gfx_text_w(&font_bold, T("Canales")) + 16, y + 2, t, C_FAINT, rw - 100);
@@ -578,41 +591,44 @@ static void draw_search(void) {
                 gfx_text_fit(&font_small, x + 4 + (fw < step - 10 ? (step - 10 - fw) / 2 : 0), y + d + 26, f, C_FAINT, step - 10);
             }
             if (ui_click(x, y - 4, step - 4, d + 50)) { s_act = 1; s_arg = k; }
-            if (hov) rsel = k;
+            if (hov && pin) rsel = k;
         }
         if (!n) gfx_text(&font_bold, rx, y + 20, search_err[0] ? search_err : T("Sin resultados"), C_DIM);
         y += d + 62;
+        r_bot[0] = y - 6 + s_vy;
         /* categorias */
         if (search_cats.n) {
             int cw = wide ? 74 : 62, cstep = cw + 22, maxn = rw / cstep, k;
+            r_top[1] = y + s_vy;
             text_bold(&font_bold, rx, y, T("Categor\xc3\xad" "as"), 0xFFFFFF);
             y += 28;
             if (maxn > search_cats.n) maxn = search_cats.n;
             for (k = 0; k < maxn; k++) {
                 int cx = rx + 4 + k * cstep, foc = rsel == n + k && !in_ptr.valid && !kbd_on;
-                if (ui_hover(cx - 5, y - 5, cw + 10, cw * 4 / 3 + 40)) rsel = n + k;
+                if (pin && ui_hover(cx - 5, y - 5, cw + 10, cw * 4 / 3 + 40)) rsel = n + k;
                 if (cover_card(&search_cats.v[k], cx, y, cw, foc, 1)) { s_act = 3; s_arg = k; }
             }
             s_ncat = maxn;
             y += cw * 4 / 3 + 50;
+            r_bot[1] = y - 8 + s_vy;
         }
     }
     {
         /* transmisiones en vivo (canales del resultado que estan en vivo) o directos destacados */
-        if (y < CONTENT_B - 40) {
+        if (search_q[0] || y < CONTENT_B - 40) {
             int cw = wide ? 150 : 124, chh = cw * 9 / 16, cstep = cw + 14, maxn = rw / cstep, k, feat = !search_q[0];
             if (maxn > 8) maxn = 8;
             if (feat) { for (k = 0; k < nflt && s_nlive < maxn; k++) { const kstream_t *fs = filtered_stream(k); if (fs) s_live[s_nlive++] = fs; } }
             else for (k = 0; k < results.n && s_nlive < maxn; k++) if (results.v[k].live > 0) s_live[s_nlive++] = &results.v[k];
             if (s_nlive) {
+                r_top[2] = y + s_vy;
                 text_bold(&font_bold, rx, y, feat ? T("Directos destacados") : T("Transmisiones en vivo"), 0xFFFFFF);
                 y += 26;
-                gfx_clip(0, TOP_H, SCR_W, CONTENT_B - TOP_H);
                 for (k = 0; k < s_nlive; k++) {
                     const kstream_t *ls = s_live[k];
                     int x = rx + 4 + k * cstep, hov = ui_hover(x - 4, y - 4, cw + 8, chh + 30);
                     int foc = rsel == n + s_ncat + k && !in_ptr.valid && !kbd_on;
-                    if (hov) rsel = n + s_ncat + k;
+                    if (hov && pin) rsel = n + s_ncat + k;
                     if (hov || foc) sel_tile(x - 6, y - 6, cw + 12, chh + 34);
                     card_thumb(ls, x, y, cw, chh);
                     live_badge(x + 5, y + 5);
@@ -620,10 +636,32 @@ static void draw_search(void) {
                     if (feat) gfx_text_fit(&font_small, x, y + chh + 19, ls->title, C_FAINT, cw);
                     if (ui_click(x - 4, y - 4, cw + 8, chh + 30)) { s_act = 5; s_arg = k; }
                 }
-                gfx_noclip();
+                y += chh + (feat ? 36 : 22);
+                r_bot[2] = y + s_vy;
             }
         }
     }
+    {   /* scroll vertical: limite, foco de la cruceta y bordes con el puntero */
+        int vt = TOP_H + 6, vb = CONTENT_B - 6, maxs = y + s_vy - vb, fr;
+        if (maxs < 0) maxs = 0;
+        if (!in_ptr.valid && !kbd_on && (n + s_ncat + s_nlive)) {
+            fr = rsel < n ? 0 : (rsel < n + s_ncat ? 1 : 2);
+            if (r_bot[fr] > r_top[fr]) {
+                if (r_bot[fr] - s_vy_t > vb) s_vy_t = r_bot[fr] - vb;
+                if (r_top[fr] - s_vy_t < vt) s_vy_t = r_top[fr] - vt;
+                if (fr == 0) s_vy_t = 0;
+            }
+        } else if (in_ptr.valid && in_ptr.x >= rx - 10) {
+            if (in_ptr.y >= CONTENT_B - 26 && in_ptr.y < CONTENT_B) s_vy_t += 6;
+            else if (in_ptr.y >= TOP_H && in_ptr.y < TOP_H + 16) s_vy_t -= 6;
+        }
+        if (s_vy_t > maxs) s_vy_t = maxs;
+        if (s_vy_t < 0) s_vy_t = 0;
+        if (s_vy != s_vy_t) { int dv = (s_vy_t - s_vy) / 3; s_vy += dv ? dv : (s_vy_t > s_vy ? 1 : -1); }
+        if (s_vy > 0) gfx_icon(IC_UP, rx + rw / 2, TOP_H + 8, 10, C_FAINT);
+        if (s_vy < maxs) gfx_icon(IC_DOWN, rx + rw / 2, CONTENT_B - 8, 10, C_FAINT);
+    }
+    gfx_noclip();
     UI.down = save;
     int tb = topbar();
     if (tb) s_act = 100 + tb;

@@ -489,6 +489,7 @@ static int valid_login(const char *s) {
 }
 
 static void draw_search(void);
+static void run_search_q(void);
 static void do_search(void) {
     char q[48];
     int from = screen;
@@ -505,6 +506,9 @@ static void do_search(void) {
     int n = strlen(p); while (n && p[n - 1] == ' ') p[--n] = 0;
     if (!*p) return;
     snprintf(search_q, sizeof(search_q), "%s", p);
+    run_search_q();
+}
+static void run_search_q(void) {
     klist_clear(&results); tcatlist_clear(&search_cats); rsel = 0; rscroll = 0;
     char err[220] = "", cerr[220] = "";
     sui_busy(T("Buscar"), T("Buscando canales y categor\xc3\xad" "as..."));
@@ -777,7 +781,7 @@ static int poll_handle(u32 *d, const char *slug) {
     if (poll_sel < 0) poll_sel = 0;
     if (*d & WPAD_BUTTON_UP) { if (poll_sel > 0) poll_sel--; *d &= ~WPAD_BUTTON_UP; }
     if (*d & WPAD_BUTTON_DOWN) { if (poll_sel < p.n - 1) poll_sel++; *d &= ~WPAD_BUTTON_DOWN; }
-    if (*d & WPAD_BUTTON_A) {
+    if ((*d & WPAD_BUTTON_A) && (!in_ptr.valid || (in_ptr.x >= CHAT_X && in_ptr.y < SCR_H - 84))) {   /* smart tv: el puntero sobre los controles no vota */
         char opt[64];
         snprintf(opt, sizeof(opt), "%s", p.choice[poll_sel]);
         *d &= ~WPAD_BUTTON_A;
@@ -894,7 +898,7 @@ static int watch_frame(int input) {
                 const kimg_t *th = thumb_get(pinfo.thumb);
                 if (th) { gfx_blit_scaled(th->px, th->w, th->h, 0, 0, vw, vh); gfx_rect_a(0, 0, vw, vh, 0, 150); }
                 if (tp_state() == TP_PLAYING) { gfx_text_c(&font_bold, vw / 2, vh / 2 - 10, T("Solo audio"), C_DIM); draw_vu(vw / 2 - 100, vh / 2 + 14, 200, 10); }
-                else if (tp_state() != TP_ERROR) { ui_spinner(vw / 2, vh / 2 - 8, 16); gfx_text_c(&font_small, vw / 2, vh / 2 + 16, tp_status(), C_DIM); }
+                else if (tp_state() != TP_ERROR) { if (tp_paused()) gfx_icon(IC_PAUSE, vw / 2, vh / 2 - 8, 26, C_DIM); else ui_spinner(vw / 2, vh / 2 - 8, 16); gfx_text_c(&font_small, vw / 2, vh / 2 + 16, tp_status(), C_DIM); }
                 else gfx_text_c(&font_small, vw / 2, vh / 2, tp_error(), C_LIVE);
             }
             draw_info_panel(vh);
@@ -914,7 +918,7 @@ static int watch_frame(int input) {
     }
     int vw = SCR_W, vh = wide ? SCR_H : 360, vy = (SCR_H - vh) / 2;
     chat_anim_reset();   /* chat oculto: nada que animar */
-    int osd = ticks_to_millisecs(now - osd_t) < 5000 || tp_state() != TP_PLAYING;
+    int osd = ticks_to_millisecs(now - osd_t) < 5000 || tp_state() != TP_PLAYING || tp_paused();   /* en pausa los controles quedan a la vista */
     if (!pic || !tp_has_video()) {
         if (!input && ticks_to_millisecs(now - fs_last_full) < 33) return 0;
         fs_last_full = now;
@@ -925,6 +929,7 @@ static int watch_frame(int input) {
             gfx_text_c(&font_bold, SCR_W / 2, 230, T("Solo audio"), C_DIM);
             draw_vu(SCR_W / 2 - 120, 260, 240, 14);
         } else if (tp_state() != TP_ERROR) {
+            if (tp_paused()) gfx_icon(IC_PAUSE, SCR_W / 2, 230, 30, C_DIM); else
             ui_spinner(SCR_W / 2, 230, 18);
             gfx_text_c(&font_small, SCR_W / 2, 262, tp_status(), C_DIM);
         }
@@ -1317,6 +1322,43 @@ u32 at_hook(void) {
 }
 #endif
 
+#ifdef STV_DEMO
+/* solo capturas de prueba en Dolphin (el puntero del mouse no es fiable alli): guion.txt en la SD con
+   lineas "<segundos desde el arranque> <orden> [args]": ptr X Y | noptr | btn A|B|UP|DOWN|LEFT|RIGHT|1|2|PLUS|MINUS
+   | press / release (A sostenido, para arrastrar) | canal SLUG (abre y mira) | vod K (VOD K del canal abierto) */
+static struct { float t; char cmd[12]; char a[48]; int x, y; } dg[64];
+static int ndg = 0, idg = 0;
+u32 demo_hold = 0;
+static void demo_load(void) {
+    FILE *f = fopen("sd:/apps/TwitchWii/guion.txt", "rb"); char l[128];
+    if (!f) return;
+    while (ndg < 64 && fgets(l, sizeof(l), f)) {
+        dg[ndg].a[0] = 0; dg[ndg].x = dg[ndg].y = 0;
+        int n = sscanf(l, "%f %11s %47s %d", &dg[ndg].t, dg[ndg].cmd, dg[ndg].a, &dg[ndg].y);
+        if (n >= 2) { dg[ndg].x = atoi(dg[ndg].a); ndg++; }
+    }
+    fclose(f); dlog("guion: %d ordenes", ndg);
+}
+static u32 demo_tick(void) {
+    u32 b = 0; double now = ticks_to_millisecs(gettime() - t_start) / 1000.0;
+    while (idg < ndg && dg[idg].t <= now) {
+        const char *c = dg[idg].cmd, *a = dg[idg].a;
+        dlog("guion %.1f: %s %s %d", now, c, a, dg[idg].y);
+        if (!strcmp(c, "ptr")) in_set_ptr(dg[idg].x, dg[idg].y, 1);
+        else if (!strcmp(c, "noptr")) in_set_ptr(0, 0, 0);
+        else if (!strcmp(c, "press")) { demo_hold = WPAD_BUTTON_A; b |= WPAD_BUTTON_A; }
+        else if (!strcmp(c, "release")) demo_hold = 0;
+        else if (!strcmp(c, "btn")) b |= !strcmp(a, "A") ? WPAD_BUTTON_A : !strcmp(a, "B") ? WPAD_BUTTON_B : !strcmp(a, "UP") ? WPAD_BUTTON_UP :
+            !strcmp(a, "DOWN") ? WPAD_BUTTON_DOWN : !strcmp(a, "LEFT") ? WPAD_BUTTON_LEFT : !strcmp(a, "RIGHT") ? WPAD_BUTTON_RIGHT :
+            !strcmp(a, "1") ? WPAD_BUTTON_1 : !strcmp(a, "2") ? WPAD_BUTTON_2 : !strcmp(a, "PLUS") ? WPAD_BUTTON_PLUS : !strcmp(a, "MINUS") ? WPAD_BUTTON_MINUS : 0;
+        else if (!strcmp(c, "canal")) { open_channel(NULL, a); if (screen == SCR_CHAN && chan.live > 0) start_watch(); }
+        else if (!strcmp(c, "vod")) { int k = atoi(a); if (k >= 0 && k < nvods) start_vod(k); }
+        idg++;
+    }
+    if (demo_hold) in_ptr.held |= demo_hold;
+    return b;
+}
+#endif
 /* ---------------------------------------------------------------- principal */
 static int last_px = -1, last_py = -1, last_pv = 0, last_screen = -1;
 static u64 last_full = 0;
@@ -1373,12 +1415,14 @@ int main(int argc, char **argv) {
     { char oc[48]; if (net && sh_cfg_read("abrir-canal.txt", oc, sizeof(oc)) && oc[0]) open_channel(NULL, oc); }   /* solo capturas de prueba */
 #endif
 #ifdef STV_DEMO
+    if (net) demo_load();
     /* solo capturas de prueba (Dolphin nogui no tiene puntero): pantalla inicial y busqueda precargada */
     { char ps[24] = "", bq[48] = "";
       if (net && sh_cfg_read("buscar.txt", bq, sizeof(bq)) && bq[0]) snprintf(search_q, sizeof(search_q), "%s", bq);
       if (net && sh_cfg_read("pantalla.txt", ps, sizeof(ps))) {
           if (!strcmp(ps, "explorar")) { screen = SCR_BROWSE; load_browse(); }
           else if (!strcmp(ps, "seguidos")) { screen = SCR_FOLLOW; load_follows(); }
+          else if (!strcmp(ps, "buscar") && search_q[0]) { ui_set_backdrop(draw_search); run_search_q(); }
       } }
 #endif
     while (SYS_MainLoop() && !quit) {
@@ -1392,6 +1436,9 @@ int main(int argc, char **argv) {
         guard_where("loop: botones");
 
         u32 d = in_poll();
+#ifdef STV_DEMO
+        d |= demo_tick();
+#endif
         int k;
         intro_music_tick();
         while ((k = in_key()) != 0) {
@@ -1412,7 +1459,13 @@ int main(int argc, char **argv) {
             ui_set_backdrop(NULL);
             thumbs_pause(1);
 
-            int osd_vis = ticks_to_millisecs(gettime() - osd_t) < 5000 || tp_state() != TP_PLAYING;
+            int osd_vis = ticks_to_millisecs(gettime() - osd_t) < 5000 || tp_state() != TP_PLAYING || tp_paused();
+            u32 draw_d = d;   /* smart tv: botones antes de las mascaras de VOD (1/2 buscan en VOD) */
+            static int wpx = -1, wpy = -1, wpv = 0;
+            int wmoved = in_ptr.valid != wpv || (in_ptr.valid && (abs(in_ptr.x - wpx) + abs(in_ptr.y - wpy) >= 2));
+            wpx = in_ptr.x; wpy = in_ptr.y; wpv = in_ptr.valid;
+            if (wmoved && in_ptr.valid) { osd_t = gettime(); osd_vis = 1; }   /* mover el puntero muestra los controles */
+            if (seek_drag) { osd_t = gettime(); osd_vis = 1; }   /* arrastrando la barra: que no se oculte (si no, no se ve el soltar) */
 #ifdef POLL_DEMO
             { static int lastdet=-1; if (d || watch_details!=lastdet) { dlog("DBG d=%08x plus_go=%d media=%d det=%d lay=%d vis=%d", (unsigned)d, plus_go, (watching_clip||watching_vod), watch_details, chat_layout(), osd_vis); dlog_flush(1); } lastdet=watch_details; }
 #endif
@@ -1456,18 +1509,58 @@ int main(int argc, char **argv) {
             guard_where("watch: tp_picture");
             curpic = tp_picture();
             guard_where("watch: dibujo");
-            int wrote = watch_frame(d != 0);
+            int wrote = watch_frame(d != 0 || wmoved || seek_drag || (in_ptr.held & WPAD_BUTTON_A));
             guard_where("watch: acciones");
             if(watching_clip||watching_vod){watch_social_pressed=0;chat_write_pressed=0;}
             if(watch_social_pressed||(minus_go||(d&WPAD_BUTTON_2))){int sub=watch_social_pressed?watch_social_pressed==2:!!(d&WPAD_BUTTON_2);watch_social_pressed=0;chat_stop();social_screen(pinfo.slug,sub);if(watch_chat_started)chat_start(pinfo.slug);thumbs_pause(1);fs_layout_was=fs_osd_was=-1;fs_last_pic=NULL;osd_t=gettime();curpic=NULL;continue;}
             if(chat_write_pressed||(d&WPAD_BUTTON_1)){chat_write_pressed=0;if(!auth_ready()){chat_stop();auth_screen();if(watch_chat_started)chat_start(pinfo.slug);}if(auth_ready()&&!watch_chat_started){watch_chat_started=1;chat_start(pinfo.slug);}if(auth_ready())auth_compose(pinfo.slug,0);thumbs_pause(1);fs_layout_was=fs_osd_was=-1;fs_last_pic=NULL;osd_t=gettime();curpic=NULL;continue;}
 
             if (!wrote) VIDEO_WaitVSync();
+            {   /* smart tv: controles con el puntero (barra de control) y atajos nuevos sin pisar los de v1.3:
+                   Arriba pausa/reanuda, Abajo vuelve al vivo; en VOD/clip 1 = -10 s y 2 = +10 s */
+                int ca = ctrl_act; double cv = ctrl_val; ctrl_act = 0;
+                if (draw_d & WPAD_BUTTON_UP) ca = CA_PAUSE;
+                if ((draw_d & WPAD_BUTTON_DOWN) && !watching_vod) ca = CA_LIVE;
+                if (watching_vod && (draw_d & (WPAD_BUTTON_1 | WPAD_BUTTON_2))) { ca = CA_SEEK; cv = tp_position() + ((draw_d & WPAD_BUTTON_2) ? 10 : -10); }
+                if (ca) osd_t = gettime();
+                if (ca == CA_PAUSE) { if (tp_state() == TP_ENDED) tp_seek(0); else tp_pause(!tp_paused()); }
+                else if (ca == CA_MUTE) { static int vol_before = 160; if (tp_volume()) { vol_before = tp_volume(); tp_set_volume(0); } else tp_set_volume(vol_before > 0 ? vol_before : 160); }
+                else if (ca == CA_VOL) tp_set_volume((int)cv);
+                else if (ca == CA_LIVE) { if (tp_paused() || tp_live_delay() >= 2) tp_go_live(); }
+                else if (ca == CA_SEEK) tp_seek(cv);
+                else if (ca == CA_CHAT || ca == CA_FULL) {
+                    if (watching_vod) ui_toast(watching_clip ? T("Los clips no tienen chat.") : T("Los VODs no tienen chat."));
+                    else {
+                        watch_details = !watch_details; layout_grace = gettime();
+                        if (watch_details && !watch_chat_started) { watch_chat_started = 1; chat_start(pinfo.slug); }
+                        if (watch_details) { if (poll_running()) poll_pause(0); else poll_start(pinfo.slug); } else poll_pause(1);
+                    }
+                } else if (ca == CA_QUAL) {
+                    if (watching_clip) ui_toast(T("Los clips tienen una sola calidad."));
+                    else if (k_server[0]) ui_toast(T("Con servidor companion el modo se elige en Ajustes > Modo de video."));
+                    else {
+                        char a0[64], a1[64], a2[64]; char *it[3] = { a0, a1, a2 }; int sel = tp_quality();
+                        snprintf(a0, sizeof(a0), "%s", T("AutomÃ¡tica (hasta 360p)"));
+                        snprintf(a1, sizeof(a1), "%s", T("160p (liviana)"));
+                        snprintf(a2, sizeof(a2), "%s", T("Solo audio"));
+                        u32 r = sui_list(T("Calidad del video"), T("A: elegir  B: cancelar"), it, 3, &sel);
+                        if (r == WPAD_BUTTON_A && sel >= 0 && sel < 3 && sel != tp_quality()) tp_set_quality(sel);
+                        thumbs_pause(1); fs_layout_was = fs_osd_was = -1; fs_last_pic = NULL; osd_t = gettime(); curpic = NULL;
+                        continue;
+                    }
+                } else if (ca == CA_VOD && (int)cv >= 0 && (int)cv < nvods) {
+                    poll_stop(); chat_stop(); watch_chat_started = 0; watch_details = 0;
+                    start_vod((int)cv);
+                    fs_layout_was = fs_osd_was = -1; fs_last_pic = NULL; curpic = NULL;
+                    continue;
+                }
+                if (ca) { d &= ~WPAD_BUTTON_A; fs_osd_was = -1; }
+            }
             if (d & WPAD_BUTTON_B) { stop_watch(); screen = watching_clip ? SCR_CLIPS : SCR_CHAN; watching_clip = 0; watching_vod = 0; }
             if (d & WPAD_BUTTON_LEFT) { tp_set_volume(tp_volume() - 24); osd_t = gettime(); }
             if (d & WPAD_BUTTON_RIGHT) { tp_set_volume(tp_volume() + 24); osd_t = gettime(); }
             /* vis se calcula arriba, antes de tocar osd_t: si no, A nunca vuelve a mostrar el OSD */
-            if (d & WPAD_BUTTON_A) osd_t = osd_vis ? 0 : gettime();
+            if ((d & WPAD_BUTTON_A) && !UI.consumed) osd_t = osd_vis ? 0 : gettime();
             else if (d) osd_t = gettime();
             continue;
         }
@@ -1475,7 +1568,7 @@ int main(int argc, char **argv) {
         u64 now = gettime();
         int moved = abs(in_ptr.x - last_px) + abs(in_ptr.y - last_py) >= 2 || in_ptr.valid != last_pv;
         int ms = ticks_to_millisecs(now - last_full);
-        int dirty = d || moved || scroll != scroll_t || bscroll != bscroll_t || fscroll != fscroll_t || screen != last_screen || ms >= 250;
+        int dirty = d || moved || scroll != scroll_t || bscroll != bscroll_t || fscroll != fscroll_t || (screen == SCR_SEARCH && s_vy != s_vy_t) || screen != last_screen || ms >= 250;
         if (!dirty) { VIDEO_WaitVSync(); continue; }
         thumbs_frame();
         if (screen == SCR_HOME) { ui_set_backdrop(draw_home); draw_home(); }
@@ -1574,8 +1667,19 @@ int main(int argc, char **argv) {
                primero vuelve al teclado */
             if (rsel >= tot) rsel = tot ? tot - 1 : 0;
             if ((d & WPAD_BUTTON_LEFT) && rsel == 0 && !in_ptr.valid) { do_search(); continue; }
-            if (d & (WPAD_BUTTON_UP | WPAD_BUTTON_LEFT)) { if (rsel > 0) rsel--; if (in_ptr.virt) in_ptr.valid = 0; }
-            if (d & (WPAD_BUTTON_DOWN | WPAD_BUTTON_RIGHT)) { if (rsel < tot - 1) rsel++; if (in_ptr.virt) in_ptr.valid = 0; }
+            if (d & WPAD_BUTTON_LEFT) { if (rsel > 0) rsel--; if (in_ptr.virt) in_ptr.valid = 0; }
+            if (d & WPAD_BUTTON_RIGHT) { if (rsel < tot - 1) rsel++; if (in_ptr.virt) in_ptr.valid = 0; }
+            if ((d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) && tot) {
+                /* Arriba/Abajo saltan de fila (canales / categorias / directos) manteniendo la columna;
+                   el panel se desplaza solo para que la fila enfocada quede entera a la vista */
+                int rs[3] = { 0, n, n + s_ncat }, rl[3] = { n, s_ncat, s_nlive }, r = rsel < n ? 0 : (rsel < n + s_ncat ? 1 : 2);
+                int col = r == 0 ? rsel - rscroll : rsel - rs[r], t = r, dir = (d & WPAD_BUTTON_DOWN) ? 1 : -1;
+                if (col < 0) col = 0;
+                do t += dir; while (t >= 0 && t < 3 && !rl[t]);
+                if (t >= 0 && t < 3) { int c = t == 0 ? rscroll + col : col; if (c > rl[t] - 1) c = rl[t] - 1; rsel = rs[t] + c; }
+                else if (dir < 0 && r == 0 && rsel > 0) rsel--;
+                if (in_ptr.virt) in_ptr.valid = 0;
+            }
             if (s_act == 4) { do_search(); continue; }
             if (!s_act && (d & WPAD_BUTTON_A) && !in_ptr.valid && tot) {
                 if (rsel < n) { s_act = 1; s_arg = rsel; }
