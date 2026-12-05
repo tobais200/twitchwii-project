@@ -160,7 +160,6 @@ static void draw(int ms, int out_ms) {
     }
     if (ms > 1800) {
         gfx_text_c(&font_small, SCR_W/2, 424, T("M\xc3\xbasica: Debussy, R\xc3\xaaverie - David Hernando Vitores (CC BY-SA 4.0)"), 0xD9C7FF);
-        gfx_text_c(&font_small, SCR_W/2, 442, T("App no oficial hecha por fans - no afiliada a Twitch ni a Nintendo"), 0xD9C7FF);
         gfx_text(&font_small, SCR_W - 16 - gfx_text_w(&font_small, T("A: saltar  B: silencio")), 18, T("A: saltar  B: silencio"), 0xD9C7FF);
     }
     if (ms < 400) fade_black(255 - ms * 255 / 400);

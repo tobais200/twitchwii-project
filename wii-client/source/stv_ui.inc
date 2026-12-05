@@ -59,8 +59,7 @@ static void hint_bar(const int *g, const char *const *lab, int n) {
     u32 dc = !k_server[0] ? C_WARN : (k_server_ok ? (k_last_mock ? C_WARN : C_OKC) : C_LIVE);
     const char *dl = !k_server[0] ? T("Directo") : (k_server_ok ? (k_last_mock ? T("DEMO") : T("LAN")) : T("Sin servidor"));
     char vb[80];
-    if (screen == SCR_HOME) snprintf(vb, sizeof(vb), "%s", dl);   /* Inicio: sin "No oficial" ni la version (pedido de Tobias) */
-    else snprintf(vb, sizeof(vb), "%s  \xc2\xb7  %s%s", dl, T("No oficial \xc2\xb7 v"), TV_VERSION);
+    snprintf(vb, sizeof(vb), "%s", dl);   /* sin "No oficial" ni la version en ninguna pantalla (pedido de Tobias; queda en Ajustes > Acerca de) */
     int vw = gfx_text_w(&font_small, vb), vx = SCR_W - MX - vw;
     int need = 0, i; for (i = 0; i < n; i++) need += hint_item_w(g[i], lab[i]) + 18;
     if (MX + need < vx - 20) {
