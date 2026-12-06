@@ -1,3 +1,4 @@
+#include "hwcompat.h"
 #include <zlib.h>
 #include <stdlib.h>
 #include <string.h>
@@ -133,6 +134,7 @@ void gfx_set_aspect(int mode) {
     gfx_canvas_width=gfx_widescreen()?854:640;
     gfx_noclip();if(canvas)memset(canvas,0,CANVAS_BYTES);
     ui_cache_valid=0;ui_gen++;xfb_gen[0]=xfb_gen[1]=0;
+    hw_set_wide(gfx_widescreen());   /* vWii: sin esto la Wii U muestra el 16:9 anamorfico como 4:3 */
 }
 
 void gfx_init(void) {
@@ -143,6 +145,7 @@ void gfx_init(void) {
         canvas = canvas_buf;
     }
     VIDEO_Init();
+    hw_init();   /* Wii / vWii / Wii mini (vWii: registros de video de la Wii U para 16:9) */
     system_wide=CONF_GetAspectRatio()==CONF_ASPECT_16_9;
     gfx_set_aspect(DEFAULT_ASPECT);   /* 0 auto; las variantes 4:3 (1) y 16:9 (2) se compilan con -DDEFAULT_ASPECT */
     mode_storage=*VIDEO_GetPreferredMode(NULL);rmode=&mode_storage;

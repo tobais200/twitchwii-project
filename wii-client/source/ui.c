@@ -138,16 +138,20 @@ void ui_spinner(int cx, int cy, int r) {
 static char toast_msg[200];
 static u64 toast_t = 0;
 void ui_toast(const char *msg) { utf8_copy(toast_msg, sizeof(toast_msg), msg); toast_t = gettime(); }
+static char notice_msg[200];
+void ui_notice(const char *msg) { if (msg && msg[0]) utf8_copy(notice_msg, sizeof(notice_msg), msg); else notice_msg[0] = 0; }
 
 int ui_toast_visible(void) {
     if (!toast_msg[0] || !toast_t) return 0;
     return ticks_to_millisecs(gettime() - toast_t) <= 4300;
 }
+static void draw_pill(const char *toast_msg, int a, int ybottom);
 void ui_draw_toast(int ybottom) {
-    if (!toast_msg[0] || !toast_t) return;
-    u32 ms = ticks_to_millisecs(gettime() - toast_t);
-    if (ms > 4300) return;
-    int a = ms > 4000 ? (4300 - ms) * 255 / 300 : 255;
+    u32 ms = toast_msg[0] && toast_t ? ticks_to_millisecs(gettime() - toast_t) : 99999;
+    if (ms <= 4300) draw_pill(toast_msg, ms > 4000 && !notice_msg[0] ? (4300 - ms) * 255 / 300 : 255, ybottom);
+    else if (notice_msg[0]) draw_pill(notice_msg, 255, ybottom);   /* aviso fijo (p. ej. sin red) */
+}
+static void draw_pill(const char *toast_msg, int a, int ybottom) {
     int maxw = SCR_W - 48; if (maxw > 560) maxw = 560;
     int textw = maxw - 34;
     char **ln = NULL; int nall = ui_wrap(&font_body, toast_msg, textw, &ln), i, tw = 0;
@@ -820,4 +824,235 @@ int sui_confirm(const char *title, const char *text) {
     free(lines);
     UI.down = 0; UI.consumed = 1; /* no click-through into the parent menu */
     return res == 1;
+}
+
+/* ================= Smart TV (prototipo): teclado acoplado a la izquierda de Buscar =================
+ * Mismos controles que sui_text_input: cruceta mueve el foco (con vuelta), A tecla, B borrar,
+ * + buscar, - cancelar, HOME cancelar, puntero + A, teclado USB (Enter/Esc/Retroceso/letras).
+ * Solo cambia el dibujo: grilla alfabetica de 6 columnas al estilo de las apps de TV. */
+int sui_kb_dock_active = 0;
+int sui_kb_dock_exit = 0;
+#define DK_COLS 6
+#define DK_CROWS 7
+#define DK_NCH (DK_COLS * DK_CROWS)
+#define DK_ROWS (DK_CROWS + 2)
+static const char *dk_row(int row) {
+    static const char *es[DK_CROWS] = { "abcdef", "ghijkl", "mnopqr", "stuvwx", "yz\xf1-_.", "123456", "7890:'" };
+    static const char *en[DK_CROWS] = { "abcdef", "ghijkl", "mnopqr", "stuvwx", "yz'-_.", "123456", "7890:&" };
+    return (ui_lang == LANG_ES ? es : en)[row];
+}
+typedef struct { int fx, fy, fw, fh, kx0, ky0, kw, kh, gap; int nA, nB, rowA[4], rowB[3]; int spx[K_NSPECIAL], spy[K_NSPECIAL], spw[K_NSPECIAL]; } dk_geo_t;
+static const char *dk_label(int k) {
+    switch (k) { case K_SPACE: return T("Espacio"); case K_BACK: return T("Borrar"); case K_CLEAR: return T("Limpiar");
+    case K_SHIFT: return T("May\xc3\xbas"); case K_ACCENT: return "\xc3\xa1\xc3\xa9"; case K_CANCEL: return T("Cancelar"); case K_OK: return T("Buscar"); }
+    return "";
+}
+static void dk_layout(dk_geo_t *g, int x, int y, int w, int h) {
+    int i, rowW, sum, sx;
+    memset(g, 0, sizeof(*g));
+    g->gap = 5;
+    g->fx = x + 10; g->fy = y + 10; g->fw = w - 20; g->fh = 36;
+    g->kx0 = x + 10; g->ky0 = g->fy + g->fh + 10;
+    g->kw = (w - 20 - (DK_COLS - 1) * g->gap) / DK_COLS;
+    g->kh = (h - (g->ky0 - y) - 10 - (DK_ROWS - 1) * g->gap) / DK_ROWS;
+    if (g->kh > 36) g->kh = 36;
+    if (g->kh < 22) g->kh = 22;
+    rowW = DK_COLS * g->kw + (DK_COLS - 1) * g->gap;
+    g->rowA[g->nA++] = K_SPACE; g->rowA[g->nA++] = K_BACK; g->rowA[g->nA++] = K_CLEAR;
+    if (kb_has_accent()) g->rowA[g->nA++] = K_ACCENT;
+    g->rowB[g->nB++] = K_SHIFT; g->rowB[g->nB++] = K_CANCEL; g->rowB[g->nB++] = K_OK;
+    for (int pass = 0; pass < 2; pass++) {
+        const int *L = pass ? g->rowB : g->rowA; int n = pass ? g->nB : g->nA, base = 0;
+        int ry = g->ky0 + (DK_CROWS + pass) * (g->kh + g->gap);
+        int wsum = 0, wv[4];
+        for (i = 0; i < n; i++) { wv[i] = gfx_text_w(&font_small, dk_label(L[i])) + 14; if (L[i] == K_ACCENT) wv[i] = 34; wsum += wv[i]; }
+        sum = rowW - (n - 1) * g->gap;
+        sx = g->kx0;
+        for (i = 0; i < n; i++) {
+            int ww = i == n - 1 ? g->kx0 + rowW - sx : wv[i] * sum / (wsum ? wsum : 1);
+            (void)base;
+            g->spx[L[i]] = sx; g->spy[L[i]] = ry; g->spw[L[i]] = ww;
+            sx += ww + g->gap;
+        }
+    }
+}
+/* r,c -> rectangulo; devuelve -1 si no hay tecla */
+static int dk_key_at(const dk_geo_t *g, int r, int c, int *x, int *y, int *w) {
+    if (r < DK_CROWS) { if (c < 0 || c >= DK_COLS) return -1; *x = g->kx0 + c * (g->kw + g->gap); *y = g->ky0 + r * (g->kh + g->gap); *w = g->kw; return 1000; }
+    const int *L = r == DK_CROWS ? g->rowA : g->rowB; int n = r == DK_CROWS ? g->nA : g->nB;
+    if (c < 0 || c >= n) return -1;
+    *x = g->spx[L[c]]; *y = g->spy[L[c]]; *w = g->spw[L[c]];
+    return L[c];
+}
+static int dk_cols(const dk_geo_t *g, int r) { return r < DK_CROWS ? DK_COLS : (r == DK_CROWS ? g->nA : g->nB); }
+static void dk_draw(const dk_geo_t *g, int x, int y, int w, int h, const char *buf, const char *placeholder,
+                    int active, int fr, int fc, int shift, int accent, int phase) {
+    int r, c;
+    gfx_rrect(x, y, w, h, 12, C_BG2, 255);
+    /* campo */
+    gfx_rrect(g->fx, g->fy, g->fw, g->fh, 8, 0x26262C, 255);
+    if (active) gfx_rframe(g->fx, g->fy, g->fw, g->fh, 8, 2, C_ACCENT, 255);
+    {
+        const char *show = buf;
+        int maxw = g->fw - 24, cx;
+        while (*show && gfx_text_w(&font_bold, show) > maxw) { const char *q = show; utf8_next(&q); show = q; }
+        cx = g->fx + 12 + gfx_text(&font_bold, g->fx + 12, g->fy + (g->fh - font_bold.line_h) / 2 + 1, show, C_TEXT);
+        if (!buf[0]) gfx_text_fit(&font_small, g->fx + 12, g->fy + (g->fh - font_small.line_h) / 2 + 1, placeholder, C_FAINT, maxw);
+        if (active && phase) gfx_rect(buf[0] ? cx + 1 : g->fx + 10, g->fy + 8, 2, g->fh - 16, C_TEXT);
+    }
+    for (r = 0; r < DK_ROWS; r++) for (c = 0; c < dk_cols(g, r); c++) {
+        int kx, ky, kw, k = dk_key_at(g, r, c, &kx, &ky, &kw);
+        char lb[4] = { 0 }; const char *lab;
+        if (k < 0) continue;
+        if (k == 1000) {
+            unsigned char ch = (unsigned char)dk_row(r)[c];
+            if (shift) ch = kb_upper(ch);
+            if (ch < 0x80) lb[0] = ch; else { lb[0] = 0xC0 | (ch >> 6); lb[1] = 0x80 | (ch & 0x3F); }
+            lab = lb;
+        } else lab = dk_label(k);
+        int foc = active && r == fr && c == fc, hov = active && ui_hover(kx, ky, kw, g->kh);
+        int on = (k == K_SHIFT && shift) || (k == K_ACCENT && accent);
+        u32 bg = k == K_OK ? C_ACCENT : (on ? C_ACCENT2 : 0x2A2A30), fg = C_TEXT;
+        int yy = ky + (hov && (in_ptr.held & WPAD_BUTTON_A) ? 1 : 0);
+        if (hov && !foc) bg = k == K_OK ? C_ACCENT_HI : 0x3C3C44;
+        if (foc) { bg = k == K_OK ? C_ACCENT_HI : 0xEFEFF1; fg = k == K_OK ? 0xFFFFFF : 0x0E0E10; }
+        if (!active) fg = gfx_mix(fg, 0x2A2A30, 70);
+        gfx_rrect(kx, yy, kw, g->kh, 6, bg, 255);
+        if (foc) gfx_rframe(kx - 2, yy - 2, kw + 4, g->kh + 4, 8, 2, C_ACCENT, 255);
+        const Font *f = k == 1000 ? &font_bold : &font_small;
+        if (k == K_BACK) {
+            int tw = gfx_text_w(f, lab), tot = tw + 14, px = kx + (kw - tot) / 2;
+            if (tot > kw - 4) { gfx_icon(IC_BACK, kx + kw / 2, yy + g->kh / 2, 12, fg); continue; }
+            gfx_icon(IC_BACK, px + 5, yy + g->kh / 2, 11, fg);
+            gfx_text(f, px + 14, yy + (g->kh - f->line_h) / 2 + 1, lab, fg);
+        } else {
+            int tw = gfx_text_w(f, lab);
+            if (tw > kw - 6) gfx_text_fit(f, kx + 3, yy + (g->kh - f->line_h) / 2 + 1, lab, fg, kw - 6);
+            else gfx_text(f, kx + (kw - tw) / 2, yy + (g->kh - f->line_h) / 2 + 1, lab, fg);
+        }
+    }
+}
+void sui_kb_dock_draw(int x, int y, int w, int h, const char *buf, const char *placeholder, int active) {
+    dk_geo_t g; dk_layout(&g, x, y, w, h);
+    dk_draw(&g, x, y, w, h, buf, placeholder, active, -1, -1, 0, 0, 0);
+}
+int sui_text_input_dock(const char *placeholder, char *buf, int max, int px, int py, int pw, int ph) {
+    int r = 0, c = 0, shift = 0, accent = 0, len = strlen(buf), done = -1, key;
+    dk_geo_t g; dk_layout(&g, px, py, pw, ph);
+    int need_full = 1, have_snap = 0, pcx = -1000, pcy = -1000, pcv = 0;
+    unsigned psig = 0;
+    if (!kb_snap) kb_snap = KB_MEM2_ALLOC((u32)(SCR_MAX_W * SCR_H * sizeof(u32)), 32);
+    sui_kb_dock_active = 1; sui_kb_dock_exit = 0;
+    unsigned th_gen = thumbs_ready_gen(); u64 th_t = 0, out_t = 0; int out_was = 0, ox = -1000, oy = -1000;
+    in_poll();   /* descarta el flanco del boton que abrio el teclado */
+    while (SYS_MainLoop() && done < 0) {
+        u32 d = in_poll();
+        ui_begin(d);
+        while ((key = in_key()) != 0) {
+            if (key == 13) done = 1;
+            else if (key == 27) done = 0;
+            else if (key == 8) kb_back(buf, &len);
+            else if (key >= 32 && key < 127) {
+                int kch = key;
+                if (accent) { int m = kb_accent_apply(kch, shift); if (m) { kch = m; accent = 0; } }
+                kb_char(buf, max, &len, kch);
+            }
+        }
+        if (d & WPAD_BUTTON_HOME) done = 0;
+        {   /* smart tv: el fondo (resultados / destacados) se vuelve a dibujar cuando llegan imagenes
+               o cuando el puntero se mueve por el contenido (marco de hover) */
+            unsigned tg = thumbs_ready_gen(); u64 tn = gettime();
+            if (tg != th_gen && (!th_t || ticks_to_millisecs(tn - th_t) >= 300)) { th_gen = tg; th_t = tn; need_full = 1; }
+            int out = in_ptr.valid && (in_ptr.x >= px + pw + 6 || in_ptr.y < py - 4);
+            if ((out != out_was || (out && (abs(in_ptr.x - ox) + abs(in_ptr.y - oy) >= 4))) && (!out_t || ticks_to_millisecs(tn - out_t) >= 120)) {
+                out_was = out; ox = in_ptr.x; oy = in_ptr.y; out_t = tn; need_full = 1;
+            }
+        }
+        if (d & WPAD_BUTTON_UP)    r = (r + DK_ROWS - 1) % DK_ROWS;
+        if (d & WPAD_BUTTON_DOWN)  r = (r + 1) % DK_ROWS;
+        int cols = dk_cols(&g, r);
+        if (c >= cols) c = cols - 1;
+        if (d & WPAD_BUTTON_LEFT)  c = (c + cols - 1) % cols;
+        if ((d & WPAD_BUTTON_RIGHT) && r < DK_CROWS && c == cols - 1) { sui_kb_dock_exit = 2; done = 0; d &= ~WPAD_BUTTON_RIGHT; }   /* smart tv: Derecha desde la ultima columna -> contenido */
+        if (d & WPAD_BUTTON_RIGHT) c = (c + 1) % cols;
+        if (d & WPAD_BUTTON_PLUS)  done = 1;
+        if (d & WPAD_BUTTON_MINUS) done = 0;
+        if (d & WPAD_BUTTON_B)     kb_back(buf, &len);
+        int fire = -1, hk = -1;
+        for (int rr = 0; rr < DK_ROWS; rr++) for (int cc = 0; cc < dk_cols(&g, rr); cc++) {
+            int kx, ky, kw, k = dk_key_at(&g, rr, cc, &kx, &ky, &kw);
+            if (k < 0) continue;
+            if (ui_hover(kx, ky, kw, g.kh)) { r = rr; c = cc; hk = rr * 8 + cc; }
+            if (ui_click(kx, ky, kw, g.kh)) {
+                if (k == 1000) {
+                    unsigned char ch = (unsigned char)dk_row(rr)[cc];
+                    if (accent) { int m = kb_accent_apply(ch, shift); if (m) { ch = (unsigned char)m; accent = 0; } else if (shift) ch = kb_upper(ch); }
+                    else if (shift) ch = kb_upper(ch);
+                    fire = 1000 + ch;
+                } else fire = k;
+            }
+        }
+        /* smart tv: A con el puntero fuera del teclado (resultados, destacados, pestañas) cierra el
+           teclado y el clic pasa a la pantalla Buscar; antes escribia la tecla enfocada */
+        if (fire < 0 && done < 0 && (d & WPAD_BUTTON_A) && !UI.consumed && in_ptr.valid && (in_ptr.x >= px + pw + 6 || in_ptr.y < py - 4)) {
+            sui_kb_dock_exit = 1; done = 0; d &= ~WPAD_BUTTON_A;
+        }
+        if (fire < 0 && (d & WPAD_BUTTON_A) && !UI.consumed) {
+            int kx, ky, kw, k = dk_key_at(&g, r, c, &kx, &ky, &kw);
+            if (k == 1000) {
+                unsigned char ch = (unsigned char)dk_row(r)[c];
+                if (accent) { int m = kb_accent_apply(ch, shift); if (m) { ch = (unsigned char)m; accent = 0; } else if (shift) ch = kb_upper(ch); }
+                else if (shift) ch = kb_upper(ch);
+                fire = 1000 + ch;
+            } else if (k >= 0) fire = k;
+        }
+        if (fire >= 1000) kb_char(buf, max, &len, fire - 1000);
+        else switch (fire) {
+            case K_SPACE:  kb_char(buf, max, &len, ' '); break;
+            case K_ACCENT: if (kb_has_accent()) accent = !accent; break;
+            case K_BACK:   kb_back(buf, &len); break;
+            case K_CLEAR:  len = 0; buf[0] = 0; break;
+            case K_SHIFT:  shift = !shift; break;
+            case K_CANCEL: done = 0; break;
+            case K_OK:     done = 1; break;
+        }
+        if (done >= 0) break;
+        /* dibujo: fondo (pantalla Buscar) guardado una vez; despues solo el panel y la flecha */
+        int phase = (int)((ticks_to_millisecs(gettime()) / 500) & 1);
+        unsigned sig = 2166136261u;
+        for (const unsigned char *q = (const unsigned char *)buf; *q; q++) sig = (sig ^ *q) * 16777619u;
+        sig = (sig ^ (unsigned)(r * 64 + c)) * 16777619u; sig = (sig ^ (unsigned)(shift | accent << 1 | phase << 2)) * 16777619u;
+        sig = (sig ^ (unsigned)(hk + 1)) * 16777619u; sig = (sig ^ (unsigned)((in_ptr.held & WPAD_BUTTON_A) ? 1 : 0)) * 16777619u;
+        int ptr_chg = in_ptr.valid != pcv || (in_ptr.valid && (in_ptr.x != pcx || in_ptr.y != pcy));
+        if (need_full) {
+            ui_backdrop(0);
+            gfx_noclip();
+            if (kb_snap) { memcpy(kb_snap, canvas, SCR_W * SCR_H * sizeof(u32)); have_snap = 1; }
+            dk_draw(&g, px, py, pw, ph, buf, placeholder, 1, r, c, shift, accent, phase);
+            ui_draw_cursor();
+            gfx_ui_cache_rows(0, SCR_H);
+            gfx_composite(NULL, 0, 0, 0, 0, NULL);
+            need_full = !have_snap;
+        } else if (sig != psig || ptr_chg) {
+            kb_rect_t L[3]; int nl = 0, panel = sig != psig;
+            if (ptr_chg) { if (pcv) KB_CURSOR_RECT(L, &nl, pcx, pcy); if (in_ptr.valid) KB_CURSOR_RECT(L, &nl, in_ptr.x, in_ptr.y); }
+            for (int q = 0; q < nl; q++) { kb_restore(&L[q]); if (kb_isect(&L[q], px, py, px + pw, py + ph)) panel = 1; }
+            if (panel) {
+                kb_rect_t P = { px, py, px + pw, py + ph }; if (P.x1 > SCR_W) P.x1 = SCR_W; if (P.y1 > SCR_H) P.y1 = SCR_H;
+                kb_restore(&P);
+                dk_draw(&g, px, py, pw, ph, buf, placeholder, 1, r, c, shift, accent, phase);
+                gfx_ui_mark_rect(P.x0, P.y0, P.x1, P.y1);
+                if (in_ptr.valid) KB_CURSOR_RECT(L, &nl, in_ptr.x, in_ptr.y);
+            }
+            gfx_noclip();
+            ui_draw_cursor();
+            for (int q = 0; q < nl; q++) gfx_ui_mark_rect(L[q].x0, L[q].y0, L[q].x1, L[q].y1);
+            gfx_ui_commit_rows();
+            gfx_composite(NULL, 0, 0, 0, 0, NULL);
+        } else VIDEO_WaitVSync();
+        psig = sig; pcv = in_ptr.valid; pcx = in_ptr.x; pcy = in_ptr.y;
+    }
+    sui_kb_dock_active = 0;
+    gfx_ui_cache_invalidate();
+    return done == 1;
 }

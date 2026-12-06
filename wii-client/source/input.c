@@ -2,6 +2,7 @@
  * input.c - Wiimote (botones + puntero IR), Classic, mando de GameCube (stick =
  * puntero virtual) y teclado USB unificados en bits WPAD_BUTTON_*.
  */
+#include "hwcompat.h"
 #include <gccore.h>
 #include <ogc/lwp_watchdog.h>
 #include <wiiuse/wpad.h>
@@ -145,7 +146,8 @@ void in_flush(void) {
     guard_beat();
     WPAD_ScanPads();
     PAD_ScanPads();
-    flush_held = map_classic(WPAD_ButtonsHeld(0)) | map_gc(PAD_ButtonsHeld(0));
+    hw_drc_scan();
+    flush_held = map_classic(WPAD_ButtonsHeld(0)) | map_gc(PAD_ButtonsHeld(0)) | hw_drc_btn(1);
     inj_btn = 0;
     kq_head = kq_tail;
     rep_btn = 0; rep_cnt = 0;
@@ -165,8 +167,9 @@ u32 in_poll(void) {
     u64 now;
     WPAD_ScanPads();
     PAD_ScanPads();
-    d = map_classic(WPAD_ButtonsDown(0)) | map_gc(PAD_ButtonsDown(0));
-    held = map_classic(WPAD_ButtonsHeld(0)) | map_gc(PAD_ButtonsHeld(0));
+    hw_drc_scan();
+    d = map_classic(WPAD_ButtonsDown(0)) | map_gc(PAD_ButtonsDown(0)) | hw_drc_btn(0);
+    held = map_classic(WPAD_ButtonsHeld(0)) | map_gc(PAD_ButtonsHeld(0)) | hw_drc_btn(1);
     d |= inj_btn; inj_btn = 0;
     if (flush_held) { d &= ~flush_held; flush_held &= held; }
     in_plus_track(held, d);
@@ -191,6 +194,7 @@ u32 in_poll(void) {
         in_ptr.valid = wd->ir.x >= 0 && wd->ir.x < FB_W; in_ptr.idle = 0;
     } else {
         int sx = PAD_StickX(0), sy = PAD_StickY(0);
+        hw_drc_stick(&sx, &sy);   /* Wii U GamePad (inyectado VC) */
         /* Classic left stick: same virtual pointer as the GameCube stick (0 deg = up, 90 = right). */
         if (wd && wd->exp.type == WPAD_EXP_CLASSIC && wd->exp.classic.ljs.mag > 0.15f) {
             float a = wd->exp.classic.ljs.ang * (3.14159265f / 180.f);
@@ -206,7 +210,20 @@ u32 in_poll(void) {
         in_ptr.virt = 1;
     }
     if (!forced && wd && wd->ir.valid) in_ptr.virt = 0;
-#ifdef POLL_DEMO
+    /* smart tv: la cruceta esconde el puntero IR (aunque siga apuntando a la tele / el mouse
+       siga encima de Dolphin) para que el foco se vea y A actue sobre lo enfocado; vuelve
+       apenas el puntero se mueve ~16 px. Sin esto, con el puntero en pantalla la cruceta
+       movia un foco invisible y A no hacia nada. */
+    {
+        static int dp_hide = 0; static float hx = 0, hy = 0;
+        if (!forced && wd && wd->ir.valid && in_ptr.valid) {
+            if (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
+                if (!dp_hide) { hx = vx; hy = vy; } dp_hide = 1;
+            } else if (dp_hide && (fabsf(vx - hx) > 16 || fabsf(vy - hy) > 16)) dp_hide = 0;
+            if (dp_hide) in_ptr.valid = 0;
+        } else if (!(wd && wd->ir.valid)) dp_hide = 0;
+    }
+#if defined(POLL_DEMO) || defined(NO_IR)
     in_ptr.valid = 0;   /* capturas de prueba: solo botones (sin puntero IR) */
 #endif
     if (vx < 0) vx = 0; if (vx >= SCR_W) vx = SCR_W-1;

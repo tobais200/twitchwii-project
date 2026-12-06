@@ -83,6 +83,7 @@ void ui_panel(int x, int y, int w, int h, const char *title);
 void ui_spinner(int cx, int cy, int r);
 int  ui_wrap(const void *font, const char *text, int maxw, char ***lines);
 void ui_toast(const char *msg);
+void ui_notice(const char *msg);   /* aviso fijo (se dibuja donde el toast cuando no hay toast); NULL lo quita */
 void qr_draw(const char *url);          /* mismo renderer que el login QR */
 void ui_draw_toast(int ybottom);
 int  ui_toast_visible(void);
@@ -103,6 +104,11 @@ u32  sui_text_view(const char *title, const char *help, const char *text);
 void sui_message(const char *title, const char *text);
 int sui_text_input_ex(const char*,const char*,char*,int,const char*,const char*);
 int  sui_text_input(const char *title, const char *hint, char *buf, int max);
+/* Smart TV (prototipo): teclado acoplado a la izquierda de Buscar, mismos controles */
+int  sui_text_input_dock(const char *placeholder, char *buf, int max, int x, int y, int w, int h);
+void sui_kb_dock_draw(int x, int y, int w, int h, const char *buf, const char *placeholder, int active);
+extern int sui_kb_dock_active;
+extern int sui_kb_dock_exit;              /* smart tv: el teclado de Buscar se cerro para ir al contenido (1 puntero+A, 2 cruceta) */
 int  sui_confirm(const char *title, const char *text);
 
 /* ---- http.c ---- */
@@ -114,6 +120,9 @@ typedef struct {
     char   err[256];
 } sh_resp_t;
 int   sh_net_ready(void);
+void  sh_net_retry(void);
+int   sh_net_up(void);     /* 1 si la red ya esta lista (no intenta nada) */
+void  sh_net_hold(int on);   /* 1: load_live no reintenta la red (arranque sin red) */
 int   sh_cfg_read(const char *name, char *buf, int sz);
 int   sh_cfg_write(const char *name, const char *value);
 char *sh_strdup(const char *s);
@@ -262,6 +271,7 @@ const kimg_t *thumb_get(const char *path); /* NULL si todavia no esta; la pide *
 void thumbs_flush(void);                  /* cambia el servidor: vaciar */
 int  thumbs_pending(void);
 void thumbs_frame(void);
+unsigned thumbs_ready_gen(void);
 
 /* ---- reproductor (tvplayer.c) ---- */
 enum { TP_IDLE = 0, TP_CONNECTING, TP_BUFFERING, TP_PLAYING, TP_ERROR, TP_ENDED };
@@ -295,6 +305,17 @@ int   tp_frames(void);
 int   tp_dropped(void);
 long long tp_bytes(void);
 extern volatile u32 tp_dec_us;
+/* smart tv: pausa, volver al vivo, buscar en VOD/clip, calidad */
+int    tp_paused(void);
+int    tp_waiting(void);       /* abriendo/buscando: aun sin el primer cuadro nuevo (smart tv: indicador) */
+void   tp_pause(int on);
+double tp_live_delay(void);   /* segundos detras del vivo (por pausas) */
+void   tp_go_live(void);
+double tp_duration(void);     /* VOD/clip: duracion total (0 si no se sabe) */
+double tp_position(void);     /* VOD/clip: posicion actual */
+void   tp_seek(double t);
+void   tp_set_quality(int q); /* 0 automatica, 1 liviana (160p), 2 solo audio */
+int    tp_quality(void);
 
 /* ---- video -> pantalla (gfx.c) ---- */
 void gfx_video_to_canvas(const tv_pic_t *p, int x, int y, int w, int h, int y0, int y1);

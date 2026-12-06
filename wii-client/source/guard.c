@@ -17,6 +17,7 @@
  * Cuando el hilo principal vuelve, restaura las prioridades y anota cuanto duro.
  * El boton POWER (consola o Wiimote) apaga la Wii en cualquier momento.
  */
+#include "hwcompat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,6 +129,7 @@ static void emergency(const char *why) {
     guard_kill_socks(LWP_THREAD_NULL);
     tp_guard(2);
     gfx_black_now();
+    hw_shutdown();
     _exit(0);   /* sin atexit: vuelve al Homebrew Channel (stub) o al menu de la Wii */
 }
 

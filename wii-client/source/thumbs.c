@@ -446,6 +446,7 @@ static int fetch_img2(worker_t *w, const char *url, kimg_t *out, int epoch, int 
     return ok;
 }
 
+static volatile unsigned ready_gen = 0;
 static int pending_locked(void) {
     int n = 0;
     for (int i = 0; i < NSLOT; i++) if (slots[i].state == S_WANT || slots[i].state == S_LOADING) n++;
@@ -517,7 +518,7 @@ static void *thread(void *a) {
         }
         if (g != gen || slots[pick].state != S_LOADING) { free(im.px); }
         else if (!ok && paused && !emote) { free(im.px); slots[pick].state = S_WANT; }
-        else if (ok) { slots[pick].img = im; slots[pick].state = S_READY; img_bytes += im.w * im.h * 4; }
+        else if (ok) { slots[pick].img = im; slots[pick].state = S_READY; img_bytes += im.w * im.h * 4; ready_gen++; }
         else { free(im.px); slots[pick].state = S_FAIL; slots[pick].failures++; slots[pick].retry = gettime() + millisecs_to_ticks(emote ? (slots[pick].failures < 3 ? 4000 : 600000) : slots[pick].failures < 3 ? 5000 : 60000); }
         w->active = 0;
         LWP_MutexUnlock(mtx);
@@ -570,6 +571,7 @@ void thumbs_pause(int p) {
     }
 }
 void thumbs_frame(void) { tick++; }   /* una vez por cuadro dibujado */
+unsigned thumbs_ready_gen(void) { return ready_gen; }   /* smart tv: sube con cada imagen lista (teclado de Buscar redibuja el fondo) */
 
 static void drop_img(slot_t *s) {
     if (s->img.px) { img_bytes -= s->img.w * s->img.h * 4; free(s->img.px); }
