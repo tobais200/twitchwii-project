@@ -826,7 +826,7 @@ int sui_confirm(const char *title, const char *text) {
     return res == 1;
 }
 
-/* ================= Smart TV (prototipo): teclado acoplado a la izquierda de Buscar =================
+/* ================= interfaz nueva: teclado acoplado a la izquierda de Buscar =================
  * Mismos controles que sui_text_input: cruceta mueve el foco (con vuelta), A tecla, B borrar,
  * + buscar, - cancelar, HOME cancelar, puntero + A, teclado USB (Enter/Esc/Retroceso/letras).
  * Solo cambia el dibujo: grilla alfabetica de 6 columnas al estilo de las apps de TV. */
@@ -959,7 +959,7 @@ int sui_text_input_dock(const char *placeholder, char *buf, int max, int px, int
             }
         }
         if (d & WPAD_BUTTON_HOME) done = 0;
-        {   /* smart tv: el fondo (resultados / destacados) se vuelve a dibujar cuando llegan imagenes
+        {   /* interfaz nueva: el fondo (resultados / destacados) se vuelve a dibujar cuando llegan imagenes
                o cuando el puntero se mueve por el contenido (marco de hover) */
             unsigned tg = thumbs_ready_gen(); u64 tn = gettime();
             if (tg != th_gen && (!th_t || ticks_to_millisecs(tn - th_t) >= 300)) { th_gen = tg; th_t = tn; need_full = 1; }
@@ -973,7 +973,7 @@ int sui_text_input_dock(const char *placeholder, char *buf, int max, int px, int
         int cols = dk_cols(&g, r);
         if (c >= cols) c = cols - 1;
         if (d & WPAD_BUTTON_LEFT)  c = (c + cols - 1) % cols;
-        if ((d & WPAD_BUTTON_RIGHT) && r < DK_CROWS && c == cols - 1) { sui_kb_dock_exit = 2; done = 0; d &= ~WPAD_BUTTON_RIGHT; }   /* smart tv: Derecha desde la ultima columna -> contenido */
+        if ((d & WPAD_BUTTON_RIGHT) && r < DK_CROWS && c == cols - 1) { sui_kb_dock_exit = 2; done = 0; d &= ~WPAD_BUTTON_RIGHT; }   /* interfaz nueva: Derecha desde la ultima columna -> contenido */
         if (d & WPAD_BUTTON_RIGHT) c = (c + 1) % cols;
         if (d & WPAD_BUTTON_PLUS)  done = 1;
         if (d & WPAD_BUTTON_MINUS) done = 0;
@@ -992,7 +992,7 @@ int sui_text_input_dock(const char *placeholder, char *buf, int max, int px, int
                 } else fire = k;
             }
         }
-        /* smart tv: A con el puntero fuera del teclado (resultados, destacados, pestañas) cierra el
+        /* interfaz nueva: A con el puntero fuera del teclado (resultados, destacados, pestañas) cierra el
            teclado y el clic pasa a la pantalla Buscar; antes escribia la tecla enfocada */
         if (fire < 0 && done < 0 && (d & WPAD_BUTTON_A) && !UI.consumed && in_ptr.valid && (in_ptr.x >= px + pw + 6 || in_ptr.y < py - 4)) {
             sui_kb_dock_exit = 1; done = 0; d &= ~WPAD_BUTTON_A;

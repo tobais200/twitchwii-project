@@ -1,4 +1,4 @@
-/* ---------------------------------------------------------------- Smart TV: reproductor (chat a la derecha) */
+/* ---------------------------------------------------------------- interfaz nueva: reproductor (chat a la derecha) */
 #define CTRL_H 34
 /* Seguir / Suscribirse lado a lado, anchos segun el texto (sin icono si no entra). Devuelve el ancho usado. */
 static int social_btns(int x, int y, int w, int h, int right_align) {
@@ -70,7 +70,7 @@ static void draw_chat_panel(void) {
         if (ui_click(fx, fy, fw, fh)) chat_write_pressed = 1;
     }
 }
-/* barra de control debajo del video. Smart TV: cada control se puede usar con el puntero + A
+/* barra de control debajo del video. interfaz nueva: cada control se puede usar con el puntero + A
    (resalta al pasar): pausa, silencio, volumen (clic o arrastrar), volver al vivo, chat, pantalla
    completa y la pastilla de calidad; en VOD/clip la barra de progreso (clic o arrastrar y soltar).
    Los botones de siempre siguen igual (ver la barra de ayuda). */
@@ -189,12 +189,12 @@ static void draw_info_panel(int vh) {
     int wide = gfx_widescreen();
     gfx_rect(0, vh, CHAT_X, SCR_H - vh, C_BG);
     draw_ctrl_bar(0, vh, CHAT_X, CTRL_H, 0);
-    /* smart tv: primero la barra de ayuda (una linea si entra, con textos cortos si hace falta) y despues
+    /* interfaz nueva: primero la barra de ayuda (una linea si entra, con textos cortos si hace falta) y despues
        el bloque del canal en el espacio que queda, con aire arriba y abajo: antes el avatar quedaba
        pegado a (o debajo de) la ayuda en 16:9. */
     int hy, hrows = 1;
     {
-        /* smart tv: + Arriba pausa y Abajo vuelve al vivo (8 atajos: si no entran, 2 filas de 4) */
+        /* interfaz nueva: + Arriba pausa y Abajo vuelve al vivo (8 atajos: si no entran, 2 filas de 4) */
         static const int g[] = { HG_B, HG_LR, HG_UP, HG_DOWN, HG_PLUS, HG_1, HG_MINUS, HG_2 };
         const char *lf[] = { T("Volver"), T("Volumen"), tp_paused() ? T("Reanudar") : T("Pausa"), T("Ir al vivo"), T("Pantalla completa"), T("Escribir"), T("Seguir"), T("Suscribirse") };
         const char *ls[] = { T("Volver"), T("Volumen"), tp_paused() ? T("Reanudar") : T("Pausa"), T("Vivo"), T("Completa"), T("Escribir"), T("Seguir"), T("Suscribirse") };
@@ -253,7 +253,7 @@ static void draw_info_panel(int vh) {
                 if (im) gfx_blit_scaled_round(im->px, im->w, im->h, x, sy, 98, sh, 4);
                 else gfx_rrect(x, sy, 98, sh, 4, C_PANEL, 255);
                 if (ui_hover(x, sy, 98, sh)) { gfx_rframe(x - 2, sy - 2, 102, sh + 4, 6, 2, C_ACCENT, 255); gfx_icon(IC_PLAY, x + 49, sy + sh / 2, 14, 0xFFFFFF); }
-                if (ui_click(x, sy, 98, sh)) { ctrl_act = CA_VOD; ctrl_val = k; }   /* smart tv: abrir ese video */
+                if (ui_click(x, sy, 98, sh)) { ctrl_act = CA_VOD; ctrl_val = k; }   /* interfaz nueva: abrir ese video */
             }
         }
     }

@@ -70,7 +70,7 @@ static char perr[256] = "", pstatus[96] = "";
 static char purl[8192];
 static int vod_mode;static volatile int playlist_complete;
 void tp_set_vod(int vod){vod_mode=vod;}
-/* smart tv: pausa (vivo y VOD), volver al vivo, y en VOD/clip buscar en toda la duracion.
+/* interfaz nueva: pausa (vivo y VOD), volver al vivo, y en VOD/clip buscar en toda la duracion.
    Sin DVR: en pausa los hilos se frenan y solo queda lo que ya estaba en las colas (unos segundos);
    buscar reinicia los hilos desde el segmento que contiene el punto pedido (VOD) o descarta hasta
    ese punto (clip MP4), asi que no depende de la memoria. */
@@ -1322,7 +1322,7 @@ void tp_stats(char *o, int sz) {
 #endif
 }
 
-/* ================================================================== smart tv: pausa / vivo / buscar */
+/* ================================================================== interfaz nueva: pausa / vivo / buscar */
 int tp_paused(void) { return paused; }
 void tp_pause(int on) {
     on = !!on;
@@ -1350,7 +1350,7 @@ static void soft_restart(const char *st) {
     abort_req = 1; wd_phase = 1; wd_t = gettime() - (u64)secs_to_ticks(1); pstate = TP_CONNECTING;
     wait_pic = 1; wait_t = gettime();
 }
-/* smart tv (igual que KickWii): indicador de carga mientras abre o busca, hasta el primer cuadro nuevo */
+/* interfaz nueva (igual que KickWii): indicador de carga mientras abre o busca, hasta el primer cuadro nuevo */
 int tp_waiting(void) {
     if (paused || pstate == TP_IDLE || pstate == TP_ERROR || pstate == TP_ENDED) return 0;
     if (pstate == TP_CONNECTING || pstate == TP_BUFFERING) return 1;

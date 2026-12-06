@@ -571,7 +571,7 @@ void thumbs_pause(int p) {
     }
 }
 void thumbs_frame(void) { tick++; }   /* una vez por cuadro dibujado */
-unsigned thumbs_ready_gen(void) { return ready_gen; }   /* smart tv: sube con cada imagen lista (teclado de Buscar redibuja el fondo) */
+unsigned thumbs_ready_gen(void) { return ready_gen; }   /* interfaz nueva: sube con cada imagen lista (teclado de Buscar redibuja el fondo) */
 
 static void drop_img(slot_t *s) {
     if (s->img.px) { img_bytes -= s->img.w * s->img.h * 4; free(s->img.px); }

@@ -30,7 +30,7 @@
 #include "mem2.h"
 static int chat_write_pressed,watch_social_pressed;
 
-/* ---------------------------------------------------------------- layout Smart TV (640/854x480) */
+/* ---------------------------------------------------------------- layout de la interfaz nueva (640/854x480) */
 #define TOP_H    52
 #define HINT_H   30
 #define MX       (gfx_widescreen()?30:22)
@@ -510,10 +510,10 @@ static void do_search(void) {
     char q[48];
     int from = screen;
     snprintf(q, sizeof(q), "%s", search_q);
-    /* Smart TV: el teclado queda acoplado a la izquierda de la pantalla Buscar (mismos botones) */
+    /* interfaz nueva: el teclado queda acoplado a la izquierda de la pantalla Buscar (mismos botones) */
     screen = SCR_SEARCH; ui_set_backdrop(draw_search);
     if (!sui_text_input_dock(T("Canal o categor\xc3\xad" "a"), q, sizeof(q) - 1, KBD_X, KBD_Y, KBD_W, KBD_H)) {
-        /* smart tv: se salio del teclado hacia el contenido (sin buscar): queda en Buscar */
+        /* interfaz nueva: se salio del teclado hacia el contenido (sin buscar): queda en Buscar */
         int ex = sui_kb_dock_exit; sui_kb_dock_exit = 0;
         if (ex) { screen = SCR_SEARCH; if (ex == 2) rsel = 0; else in_inject_btn(WPAD_BUTTON_A); return; }
         screen = from; return;
@@ -609,7 +609,7 @@ static void hover_slab(int x, int y, int w, int h, int o) {
     gfx_rect(x + o, y - o, w - o, o, C_ACCENT);
 }
 
-#include "stv_ui.inc"
+#include "home_ui.inc"
 
 /* ---------------------------------------------------------------- pagina de canal */
 static int c_act = 0, c_arg = 0;
@@ -797,7 +797,7 @@ static int poll_handle(u32 *d, const char *slug) {
     if (poll_sel < 0) poll_sel = 0;
     if (*d & WPAD_BUTTON_UP) { if (poll_sel > 0) poll_sel--; *d &= ~WPAD_BUTTON_UP; }
     if (*d & WPAD_BUTTON_DOWN) { if (poll_sel < p.n - 1) poll_sel++; *d &= ~WPAD_BUTTON_DOWN; }
-    if ((*d & WPAD_BUTTON_A) && (!in_ptr.valid || (in_ptr.x >= CHAT_X && in_ptr.y < SCR_H - 84))) {   /* smart tv: el puntero sobre los controles no vota */
+    if ((*d & WPAD_BUTTON_A) && (!in_ptr.valid || (in_ptr.x >= CHAT_X && in_ptr.y < SCR_H - 84))) {   /* interfaz nueva: el puntero sobre los controles no vota */
         char opt[64];
         snprintf(opt, sizeof(opt), "%s", p.choice[poll_sel]);
         *d &= ~WPAD_BUTTON_A;
@@ -861,7 +861,7 @@ static int draw_poll_overlay(void) {
     gfx_text_fit(&font_small, x + 8, y0 + h + 2, T("Toc\xc3\xa1 A para votar"), C_FAINT, w - 14);
     return y0 + h + hint_h;
 }
-#include "stv_watch.inc"
+#include "watch_ui.inc"
 
 static int fs_osd_was = -1, fs_layout_was = -1, fs_chat_gen = -1;
 static u64 fs_last_osd = 0, fs_last_full = 0;
@@ -895,7 +895,7 @@ static void anim_strain_update(void) {
         chat_anim_freeze(0); dlog("chat: emotes animados otra vez");
     }
 }
-/* smart tv: indicador "Cargando / Buscando..." bien visible (como KickWii); mientras se ve, el video no se dibuja */
+/* interfaz nueva: indicador "Cargando / Buscando..." bien visible (como KickWii); mientras se ve, el video no se dibuja */
 static void draw_wait_pill(int cx, int cy) {
     const char *st = tp_status();
     /* ya reproduciendo pero sin el primer cuadro nuevo (p. ej. descartando hasta el punto buscado): no decir "Reproduciendo" */
@@ -930,7 +930,7 @@ static int watch_frame(int input) {
                 const kimg_t *th = thumb_get(pinfo.thumb);
                 if (th) { gfx_blit_scaled(th->px, th->w, th->h, 0, 0, vw, vh); gfx_rect_a(0, 0, vw, vh, 0, 150); }
                 if (tp_state() == TP_PLAYING && !wait) {
-#ifdef STV_DEMO
+#ifdef HOME_DEMO
                     dlog("DBG: cartel Solo audio (chat)");
 #endif
                     gfx_text_c(&font_bold, vw / 2, vh / 2 - 10, T("Solo audio"), C_DIM); draw_vu(vw / 2 - 100, vh / 2 + 14, 200, 10); }
@@ -964,7 +964,7 @@ static int watch_frame(int input) {
         const kimg_t *th = thumb_get(pinfo.thumb);
         if (th) { gfx_blit_scaled(th->px, th->w, th->h, 0, 60, SCR_W, 360); gfx_rect_a(0, 60, SCR_W, 360, 0, 150); }
         if (tp_state() == TP_PLAYING && !tp_has_video() && !wait) {
-#ifdef STV_DEMO
+#ifdef HOME_DEMO
             dlog("DBG: cartel Solo audio (pantalla completa)");
 #endif
             gfx_text_c(&font_bold, SCR_W / 2, 230, T("Solo audio"), C_DIM);
@@ -1363,7 +1363,7 @@ u32 at_hook(void) {
 }
 #endif
 
-#ifdef STV_DEMO
+#ifdef HOME_DEMO
 /* solo capturas de prueba en Dolphin (el puntero del mouse no es fiable alli): guion.txt en la SD con
    lineas "<segundos desde el arranque> <orden> [args]": ptr X Y | noptr | btn A|B|UP|DOWN|LEFT|RIGHT|1|2|PLUS|MINUS
    | press / release (A sostenido, para arrastrar) | canal SLUG (abre y mira) | vod K (VOD K del canal abierto) */
@@ -1462,7 +1462,7 @@ int main(int argc, char **argv) {
 #ifdef POLL_DEMO
     { char oc[48]; if (net && sh_cfg_read("abrir-canal.txt", oc, sizeof(oc)) && oc[0]) open_channel(NULL, oc); }   /* solo capturas de prueba */
 #endif
-#ifdef STV_DEMO
+#ifdef HOME_DEMO
     if (net) demo_load();
     /* solo capturas de prueba (Dolphin nogui no tiene puntero): pantalla inicial y busqueda precargada */
     { char ps[24] = "", bq[48] = "";
@@ -1485,7 +1485,7 @@ int main(int argc, char **argv) {
         guard_where("loop: botones");
 
         u32 d = in_poll();
-#ifdef STV_DEMO
+#ifdef HOME_DEMO
         d |= demo_tick();
 #endif
         int k;
@@ -1509,7 +1509,7 @@ int main(int argc, char **argv) {
             thumbs_pause(1);
 
             int osd_vis = ticks_to_millisecs(gettime() - osd_t) < 5000 || tp_state() != TP_PLAYING || tp_paused();
-            u32 draw_d = d;   /* smart tv: botones antes de las mascaras de VOD (1/2 buscan en VOD) */
+            u32 draw_d = d;   /* interfaz nueva: botones antes de las mascaras de VOD (1/2 buscan en VOD) */
             static int wpx = -1, wpy = -1, wpv = 0;
             int wmoved = in_ptr.valid != wpv || (in_ptr.valid && (abs(in_ptr.x - wpx) + abs(in_ptr.y - wpy) >= 2));
             wpx = in_ptr.x; wpy = in_ptr.y; wpv = in_ptr.valid;
@@ -1565,7 +1565,7 @@ int main(int argc, char **argv) {
             if(chat_write_pressed||(d&WPAD_BUTTON_1)){chat_write_pressed=0;if(!auth_ready()){chat_stop();auth_screen();if(watch_chat_started)chat_start(pinfo.slug);}if(auth_ready()&&!watch_chat_started){watch_chat_started=1;chat_start(pinfo.slug);}if(auth_ready())auth_compose(pinfo.slug,0);thumbs_pause(1);fs_layout_was=fs_osd_was=-1;fs_last_pic=NULL;osd_t=gettime();curpic=NULL;continue;}
 
             if (!wrote) VIDEO_WaitVSync();
-            {   /* smart tv: controles con el puntero (barra de control) y atajos nuevos sin pisar los de v1.3:
+            {   /* interfaz nueva: controles con el puntero (barra de control) y atajos nuevos sin pisar los de v1.3:
                    Arriba pausa/reanuda, Abajo vuelve al vivo; en VOD/clip 1 = -10 s y 2 = +10 s */
                 int ca = ctrl_act; double cv = ctrl_val; ctrl_act = 0;
                 if (draw_d & WPAD_BUTTON_UP) ca = CA_PAUSE;
@@ -1657,7 +1657,7 @@ int main(int argc, char **argv) {
             case HA_ALLCATS: screen = SCR_BROWSE; if (!bloaded || !bcats.n) load_browse(); continue;
             case HA_WATCHNOW: { const kstream_t *card = filtered_stream(h_arg); if (card) { open_channel(card, card->slug); if (screen == SCR_CHAN && chan.live > 0) start_watch(); } continue; }
             }
-            {   /* smart tv: fila de categorias (Arriba desde la primera fila; Abajo vuelve a los directos) */
+            {   /* interfaz nueva: fila de categorias (Arriba desde la primera fila; Abajo vuelve a los directos) */
                 int nc = home_cat_n();
                 if (!nc) hrow = 0;
                 else if (hrow == 1) {
@@ -1712,7 +1712,7 @@ int main(int argc, char **argv) {
         } else if (screen == SCR_SEARCH) {
             int extra = valid_login(search_q) ? 1 : 0, n = results.n + extra, tot = n + s_ncat + s_nlive;
             /* la fila de canales ahora es horizontal: Izq/Der tambien mueven (Arriba/Abajo igual que antes).
-               smart tv: la cruceta sigue de canales a categorias y a la fila de directos; Izquierda en el
+               interfaz nueva: la cruceta sigue de canales a categorias y a la fila de directos; Izquierda en el
                primero vuelve al teclado */
             if (rsel >= tot) rsel = tot ? tot - 1 : 0;
             if ((d & WPAD_BUTTON_LEFT) && rsel == 0 && !in_ptr.valid) { do_search(); continue; }

@@ -210,7 +210,7 @@ u32 in_poll(void) {
         in_ptr.virt = 1;
     }
     if (!forced && wd && wd->ir.valid) in_ptr.virt = 0;
-    /* smart tv: la cruceta esconde el puntero IR (aunque siga apuntando a la tele / el mouse
+    /* interfaz nueva: la cruceta esconde el puntero IR (aunque siga apuntando a la tele / el mouse
        siga encima de Dolphin) para que el foco se vea y A actue sobre lo enfocado; vuelve
        apenas el puntero se mueve ~16 px. Sin esto, con el puntero en pantalla la cruceta
        movia un foco invisible y A no hacia nada. */

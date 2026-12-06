@@ -1,4 +1,4 @@
-/* ================================================================ Smart TV (prototipo local)
+/* ================================================================ interfaz nueva
  * Interfaz estilo app de Twitch para TV: barra de pestanas arriba (TwitchWii, Inicio / Explorar /
  * Seguidos / Buscar, ajustes), destacado corto con miniatura fija desenfocada, filas de tarjetas
  * y portadas altas, Seguidos, Buscar con teclado grande a la izquierda y barra de ayuda abajo.
@@ -44,7 +44,7 @@ static void hint_glyph(int x, int cy, int g) {
 }
 static int hint_item_w(int g, const char *lab) { return hint_glyph_w(g) + 6 + gfx_text_w(&font_small, lab); }
 /* barra de ayuda: n pares (glifo, texto). Si no entra en una linea, sigue en otra. Devuelve el alto usado. */
-static int hint_gap = 18;   /* smart tv: el reproductor lo achica para que la ayuda entre en una linea */
+static int hint_gap = 18;   /* interfaz nueva: el reproductor lo achica para que la ayuda entre en una linea */
 static int hint_row(int x, int y, int w, const int *g, const char *const *lab, int n, int lh) {
     int i, cx = x, cy = y + lh / 2, gap = hint_gap, rows = 1;
     for (i = 0; i < n; i++) {
@@ -356,7 +356,7 @@ static void draw_cat_header(int top) {
     int bw = gfx_text_w(&font_bold, T("Explorar")) + 13 + 8 + 26;
     if (ui_button(tx, y + 78, bw, 28, T("Explorar"), IC_BACK, BS_NORMAL, 0)) h_act = HA_BACKCAT;
 }
-/* smart tv: fila de categorias del Inicio tambien con la cruceta (Arriba desde la primera fila de directos) */
+/* interfaz nueva: fila de categorias del Inicio tambien con la cruceta (Arriba desde la primera fila de directos) */
 static int hrow = 0, hcsel = 0;
 static int home_cat_n(void) { int m = cat_row_n(); return (cur_game[0] || !nhome_cats) ? 0 : (m < nhome_cats ? m : nhome_cats); }
 static void draw_home_cats(int top) {
@@ -532,7 +532,7 @@ static void draw_browse(void) {
 
 /* ---------------------------------------------------------------- busqueda */
 static int s_act = 0, s_arg = 0;
-/* smart tv: fila de abajo = transmisiones en vivo del resultado o, sin busqueda, directos destacados del
+/* interfaz nueva: fila de abajo = transmisiones en vivo del resultado o, sin busqueda, directos destacados del
    inicio. rsel recorre canales -> categorias -> esa fila (cruceta); s_ncat / s_nlive = lo que se dibujo. */
 static const kstream_t *s_live[8]; static int s_nlive = 0, s_ncat = 0;
 /* scroll vertical del panel de resultados (la fila de directos quedaba debajo de la barra de ayuda):
@@ -704,7 +704,7 @@ static int f_act = 0, f_arg = 0;
 static void load_follows(void) {
     klist_clear(&fol_live); nfol_off = 0; fol_err[0] = 0; fsel = 0; fscroll = fscroll_t = 0;
     fol_loaded = 1; fol_state = 0;
-#ifdef STV_DEMO
+#ifdef HOME_DEMO
     /* SOLO capturas de prueba en Dolphin (sin sesion): canales del feed como si fueran seguidos */
     if (!auth_follows_allowed()) {
         int i;
