@@ -1,5 +1,20 @@
 # TwitchWii
-Unofficial Twitch client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams and recent VODs, play a channel's most popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Twitch-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on twitch.tv from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD) or a Homebrew Channel app.
+Unofficial Twitch client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams and recent VODs, play a channel's most popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Twitch-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on twitch.tv from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD, up to v1.3) or a Homebrew Channel app. Since v1.4 it has a Smart TV style 16:9 interface and runs on Wii, vWii (Wii U) and Wii mini (IOS58); see below.
+
+## What's new in v1.4
+
+Smart TV style 16:9 interface, vWii / Wii mini compatibility and network handling. The Homebrew Channel app lives in `apps/TwitchWii-SmartTV/` (zip only, no WAD for v1.4).
+
+> **Not tested on real hardware yet:** the Wii U GamePad (VC inject), the USB LAN adapter on a Wii mini, and the vWii register handling (console detection and 16:9 output). These were only exercised in Dolphin, so please report what you see on a real console.
+
+- **New Smart TV style interface (16:9).** A top bar (Home, Browse, Following, Search, and the sign-in button), a featured channel, rows of recommended categories and live channels, a search screen with a side keyboard that follows the interface language, and a player with a bottom control band (pause, volume, progress bar, button hints). Everything can be done with the Wii Remote pointer or with the D-Pad; the buttons do the same actions as before. A loading/seeking indicator shows while a stream or VOD opens or seeks.
+- **VOD and clip seek bar, and 10 s skip.** Click or drag the progress bar to seek anywhere in the video (a time bubble shows the target), or press **1 / 2** to go back/forward **10 s**. VODs still start from the beginning: the playback position is **not remembered** (no resume).
+- **vWii (Wii U) and Wii mini compatibility.** The app detects the console (Wii, vWii or Wii mini). On vWii the picture is set to 16:9 and restored on exit. **Needs IOS58**, which is part of System Menu 4.3 and is also present on the vWii and on the Wii mini; the Homebrew Channel starts the app on IOS58 (`meta.xml` now says so and asks for AHB access). Wii mini users: IOS58 must be present, so do not replace it with a regular Wii IOS. On the Wii mini there is no SD slot, so settings, session and log are saved on **USB**; the network works only with a **USB LAN adapter** enabled once with *Ethernet Enabler* (the app adds no driver of its own; without a network it says so).
+- **Wii U GamePad (VC inject only).** Through libwiidrc by FIX94 (MIT, see `LICENSE-libwiidrc`) the GamePad buttons and left stick work, but only when the app runs as a Wii VC inject; in a normal vWii Homebrew Channel launch the GamePad does not deliver buttons (it only mirrors the TV).
+- **No-network handling.** If the network is not up, the intro waits at most **20 seconds in total** and then continues. A failed network start is remembered for 15 s. A **persistent notice** stays on the home screen (it is not a short toast) until you press Refresh or the network comes up; on the Wii mini it explains the USB LAN adapter. While the notice is shown, the "network error" toast is suppressed; the error text stays on the page.
+- **Translations.** The new texts are translated into all 11 interface languages (English, Spanish, French, German, Italian, Dutch, Portuguese (Brazil), Japanese, Simplified and Traditional Chinese, Korean), including the CJK glyphs they need. Long labels were fixed: the search keyboard's bottom keys are sized by label width (German and French used to cut off the Search key), and the Twitch top bar now fits in every language (the French *Connexion* button used to cover *Chercher*).
+- Removed the "Unofficial · v1.3" text from the bottom bar and intro (it stays in Settings → About).
+- Version 1.4 in `meta.xml` and on screen. The companion server mentions were already removed from the repository on `main`.
 
 ## What's new in v1.3
 
@@ -14,7 +29,7 @@ Performance and stability release (no new screens).
 ## What's new in v1.2
 
 - **Clips:** on a channel page, open **Clips** to browse that channel's most popular clips (periods: 24 hours, 7 days, 30 days, or all time). The list is paged with + / −. A on a card plays it immediately. B returns to the clips list.
-- **Channel VODs:** the channel page keeps the **Videos recientes** row of up to four recent videos (thumbnail, title, duration and how long ago it was published). A on a card starts that VOD from the beginning (there is no seek or resume). B returns to the channel page.
+- **Channel VODs:** the channel page keeps the **Videos recientes** row of up to four recent videos (thumbnail, title, duration and how long ago it was published). A on a card starts that VOD from the beginning (there is no seek or resume in v1.3; v1.4 adds a seek bar and a 10 s skip, still without resume). B returns to the channel page.
 - **Polls:** while you watch a live stream with the chat column visible, an active Twitch poll is shown at the top of the chat, using at most the upper third of the screen. Up to four options are listed, with a `v 1/5` (or ▼) indicator when there are more; you can scroll. The hint **Tocá A para votar** appears under the overlay. D-Pad selects an option; A opens a QR code so you can finish the vote on twitch.tv from your phone. The overlay hides itself when the poll ends. Clips and VODs have no chat or poll.
 - **Watching clips or VODs:** + shows a toast ("Los clips no tienen chat." / "Los VODs no tienen chat.") and does not open the chat or poll view. Follow, Subscribe and write-in-chat are hidden and ignored. A toggles the on-screen bar; Left/Right change volume; B goes back.
 
@@ -22,7 +37,7 @@ Performance and stability release (no new screens).
 
 This project is licensed under the [GNU General Public License v3.0](LICENSE).
 
-FFmpeg and the other vendored libraries keep their own licenses; see `wii-client/licenses/`. FFmpeg is licensed under the GNU Lesser General Public License v2.1.
+FFmpeg and the other vendored libraries keep their own licenses; see `wii-client/licenses/`. The Wii U GamePad code is libwiidrc by FIX94 (MIT), see `LICENSE-libwiidrc`. FFmpeg is licensed under the GNU Lesser General Public License v2.1.
 
 Intro music: Claude Debussy, *Rêverie* (arr. soprano saxophone and piano), performed by David Hernando Vitores (2015), licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), via [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Claude_Debussy_-_R%C3%AAverie_-_Arr_for_Soprano_saxophone_and_piano_-_David_Hernando_Vitores.ogg).
 

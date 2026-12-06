@@ -1,9 +1,9 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <app version="1">
-  <name>TwitchWii Smart TV (prueba)</name>
+  <name>TwitchWii Smart TV</name>
   <coder>tobais200</coder>
-  <version>1.3</version>
-  <release_date>20261205</release_date>
+  <version>1.4</version>
+  <release_date>20261206</release_date>
   <short_description>Unofficial Twitch client for the Wii (requires IOS58)</short_description>
   <long_description>Watch Twitch live streams and videos on your Wii. Browse a live home grid and a category catalog, search for channels, open a channel page, play recent VODs, watch a channel's most popular clips, and use live chat (read anonymously, or write when signed in). An active channel poll is shown at the top of the chat with live results (read-only). Use the D-Pad to pick an option and A to open a QR code and vote on twitch.tv from your phone; the Wii does not vote.
 
@@ -11,7 +11,7 @@ Sign in with a QR code (Twitch Device Code Grant). The session is saved on SD, o
 
 The interface is available in English, Spanish, French, German, Italian, Dutch, Portuguese (Brazil), Japanese, Simplified and Traditional Chinese, and Korean. It is picked from the console language and can be changed in Settings; the choice is saved on SD or USB.
 
-An optional companion server (server/twitchwii_server.py) can run on a PC on your network. Enter its IP in Settings to use HTTP proxy or transcoded playback. Without a server, the Wii talks to Twitch over HTTPS for thumbnails, avatars, box art, banners, public VODs, and chat.
+The Wii talks to Twitch over HTTPS for thumbnails, avatars, box art, banners, public VODs, and chat.
 
 Requires IOS58. It is part of System Menu 4.3 and is also on the Wii U (vWii) and the Wii mini; the Homebrew Channel starts the app on IOS58. Wii mini users: IOS58 must be present (do not replace it with a regular Wii IOS). Works on Wii, on Wii U in Wii mode (the picture is set to 16:9 on the Wii U; the GamePad mirrors the TV, but its buttons only work in a Wii VC inject) and on Wii mini (no SD card: settings, session and log are saved on USB; network only with a USB LAN adapter, enabled once with Ethernet Enabler, otherwise the app says there is no network connection).
 
