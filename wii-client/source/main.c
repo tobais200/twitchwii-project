@@ -241,7 +241,14 @@ static const kstream_t *filtered_stream(int i) {
 }
 
 /* ---------------------------------------------------------------- red (a pedido) */
+static const char *net_notice = NULL;   /* aviso fijo de "sin red": queda hasta que la red aparece; Actualizar lo oculta mientras reintenta */
+static void net_notice_update(void) {
+    if (!net_notice) return;
+    if (sh_net_up()) { net_notice = NULL; ui_notice(NULL); dlog("red: lista, se quita el aviso fijo"); }
+    else ui_notice(net_notice);
+}
 static void load_live(int reset) {
+    if (net_notice) ui_notice(NULL);
     sh_net_retry();   /* Actualizar: reintenta la red aunque haya fallado hace poco */
     ui_backdrop_suspend(1);
     char err[220] = "";
@@ -268,6 +275,7 @@ static void load_live(int reset) {
     rebuild_filter();
     sui_busy_end();
     ui_backdrop_suspend(0);
+    net_notice_update();
 }
 
 static void load_home_cats(void) {
@@ -1003,7 +1011,7 @@ static const char *const help_parts[] = {
     "chat de solo lectura, videos (VODs) y video por HTTP sin TLS (Proxy 360p) o transcodificado a 270p con ffmpeg.\n\n",
     "SIN SERVIDOR\n",
     "La Wii habla directo con Twitch por HTTPS, ",
-    "con miniaturas, avatares, box art, banners, VODs públicos y chat anónimo TCP/TLS/WSS. VOD desde el comienzo, sin seek/resume. Tolera minutos de diferencia del reloj; conserva la fecha aproximada correcta.\n\n",
+    "con miniaturas, avatares, box art, banners, VODs públicos y chat anónimo TCP/TLS/WSS. VOD desde el comienzo; se puede buscar con la barra de progreso o con 1/2 (-10 s/+10 s). No recuerda la posici\xc3\xb3n (sin reanudar). Tolera minutos de diferencia del reloj; conserva la fecha aproximada correcta.\n\n",
     "ANUNCIOS\n",
     "Twitch puede insertar anuncios al empezar un directo; se ven igual que en la web sin cuenta (no se saltan).\n\n",
     "FILTRO\n",
@@ -1433,8 +1441,11 @@ int main(int argc, char **argv) {
     { char kbq[40] = ""; ui_set_backdrop(draw_home); sui_text_input(T("Buscar"), T("Escrib\xc3\xad el nombre de un canal"), kbq, sizeof(kbq) - 1); quit = 1; }
 #endif
     if (!net) { sh_net_hold(1); load_live(1); sh_net_hold(0); }   /* la pantalla muestra "sin red" en vez de quedar en "Cargando..." */
-    if (!net) ui_toast(hw_console() == HW_MINI ? T("Sin conexi\xc3\xb3n de red. La Wii mini necesita un adaptador LAN USB (activalo una vez con Ethernet Enabler).")
-                                               : T("Sin conexi\xc3\xb3n de red; toc\xc3\xa1 Actualizar para reintentar."));
+    if (!net) {   /* r5: aviso fijo (antes un toast de 4.3 s) hasta que la red aparezca o se reintente */
+        net_notice = hw_console() == HW_MINI ? T("Sin conexi\xc3\xb3n de red. La Wii mini necesita un adaptador LAN USB (activalo una vez con Ethernet Enabler).")
+                                             : T("Sin conexi\xc3\xb3n de red; toc\xc3\xa1 Actualizar para reintentar.");
+        ui_notice(net_notice); dlog("red: sin conexion, aviso fijo en pantalla");
+    }
     else {
         check_server();
         if(auth_due())auth_ensure();
@@ -1456,6 +1467,7 @@ int main(int argc, char **argv) {
       } }
 #endif
     while (SYS_MainLoop() && !quit) {
+        { static int nn = 0; if (net_notice && ++nn >= 30) { nn = 0; net_notice_update(); } }   /* la red puede aparecer sola (hilo de la intro) */
         grid_y_extra = home_extra();
         if(chat_auth_rejected()){chat_stop();auth_refresh_now();watch_chat_started=0;} /* renovar en vez de borrar la sesion guardada */
         guard_where("loop: log");

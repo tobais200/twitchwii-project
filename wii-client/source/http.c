@@ -71,6 +71,7 @@ int sh_net_ready(void) {
     net_busy = 0;
     return net_ok;
 }
+int sh_net_up(void) { return net_ok; }
 void sh_net_retry(void) { if (!net_hold) net_fail_t = 0; }
 void sh_net_hold(int on) { net_hold = on; }
 

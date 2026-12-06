@@ -138,16 +138,20 @@ void ui_spinner(int cx, int cy, int r) {
 static char toast_msg[200];
 static u64 toast_t = 0;
 void ui_toast(const char *msg) { utf8_copy(toast_msg, sizeof(toast_msg), msg); toast_t = gettime(); }
+static char notice_msg[200];
+void ui_notice(const char *msg) { if (msg && msg[0]) utf8_copy(notice_msg, sizeof(notice_msg), msg); else notice_msg[0] = 0; }
 
 int ui_toast_visible(void) {
     if (!toast_msg[0] || !toast_t) return 0;
     return ticks_to_millisecs(gettime() - toast_t) <= 4300;
 }
+static void draw_pill(const char *toast_msg, int a, int ybottom);
 void ui_draw_toast(int ybottom) {
-    if (!toast_msg[0] || !toast_t) return;
-    u32 ms = ticks_to_millisecs(gettime() - toast_t);
-    if (ms > 4300) return;
-    int a = ms > 4000 ? (4300 - ms) * 255 / 300 : 255;
+    u32 ms = toast_msg[0] && toast_t ? ticks_to_millisecs(gettime() - toast_t) : 99999;
+    if (ms <= 4300) draw_pill(toast_msg, ms > 4000 && !notice_msg[0] ? (4300 - ms) * 255 / 300 : 255, ybottom);
+    else if (notice_msg[0]) draw_pill(notice_msg, 255, ybottom);   /* aviso fijo (p. ej. sin red) */
+}
+static void draw_pill(const char *toast_msg, int a, int ybottom) {
     int maxw = SCR_W - 48; if (maxw > 560) maxw = 560;
     int textw = maxw - 34;
     char **ln = NULL; int nall = ui_wrap(&font_body, toast_msg, textw, &ln), i, tw = 0;

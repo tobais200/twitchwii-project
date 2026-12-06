@@ -140,14 +140,15 @@ static void avatar_gray(const kstream_t *s, int x, int y, int d) {
 
 /* ---------------------------------------------------------------- barra de pestanas */
 enum { TB_NONE = 0, TB_HOME, TB_BROWSE, TB_SEARCH, TB_SETTINGS, TB_ACCOUNT, TB_FOLLOW };
-static int tab_w(const char *t) { return gfx_text_w(&font_bold, t) + 28; }
+static int tab_pad = 28;   /* r6: se achica si las pestanas traducidas no entran (fr/it/nl/pt/de) */
+static int tab_w(const char *t) { return gfx_text_w(&font_bold, t) + tab_pad; }
 static int tab_pill(int x, const char *t, int on) {
     int w = tab_w(t), h = 32, y = (TOP_H - h) / 2;
     int hov = ui_hover(x, y, w, h);
     if (on) gfx_rrect(x, y, w, h, 9, 0x2C2C31, 255);
     else if (hov) gfx_rrect(x, y, w, h, 9, 0x1F1F24, 255);
-    if (on) text_bold(&font_bold, x + 14, y + (h - font_bold.line_h) / 2 + 1, t, 0xFFFFFF);
-    else gfx_text(&font_bold, x + 14, y + (h - font_bold.line_h) / 2 + 1, t, hov ? 0xFFFFFF : C_DIM);
+    if (on) text_bold(&font_bold, x + tab_pad / 2, y + (h - font_bold.line_h) / 2 + 1, t, 0xFFFFFF);
+    else gfx_text(&font_bold, x + tab_pad / 2, y + (h - font_bold.line_h) / 2 + 1, t, hov ? 0xFFFFFF : C_DIM);
     return ui_click(x, y, w, h);
 }
 static int topbar(void) {
@@ -164,17 +165,26 @@ static int topbar(void) {
     gear_icon(gx + 17, gy + 17, 11, ghov ? 0xFFFFFF : C_TEXT, ghov ? 0x2C2C31 : C_BG);
     if (ui_click(gx, gy, 34, 34)) act = TB_SETTINGS;
     const char *login_lab = auth_ready() ? auth_login() : (auth_has_session() ? (auth_login()[0] ? auth_login() : T("Cuenta")) : T("Iniciar sesi\xc3\xb3n"));
-    int aw, ax, ah = 30;
+    int aw, ax, ah = 30, acc_icon = !wide;
     if (wide) { aw = gfx_text_w(&font_bold, login_lab) + ah * 9 / 20 + 8 + 20; if (aw < 96) aw = 96; if (aw > 170) aw = 170; }
     else aw = 34;
-    ax = gx - 10 - aw;
-    if (ui_button(ax, (TOP_H - ah) / 2, aw, ah, wide ? login_lab : NULL, IC_USER, auth_ready() ? BS_NORMAL : BS_ACCENT, 0)) act = TB_ACCOUNT;
-    /* pestanas centradas */
+    /* pestanas centradas. r6: si no entran entre el logo y el boton de cuenta (antes se forzaba tx >= lx+12 y la
+     * ultima quedaba debajo de "Connexion" en fr) se achica el relleno y la separacion, y como ultimo recurso
+     * el boton de cuenta queda solo con el icono. */
     const char *tl[4] = { T("Inicio"), T("Explorar"), T("Seguidos"), T("Buscar") };
     int on[4] = { screen == SCR_HOME && !cur_game[0], screen == SCR_BROWSE || (screen == SCR_HOME && cur_game[0]), screen == SCR_FOLLOW, screen == SCR_SEARCH };
     static const int ta[4] = { TB_HOME, TB_BROWSE, TB_FOLLOW, TB_SEARCH };
-    int total = 0, gap = 6, tx;
-    for (i = 0; i < 4; i++) total += tab_w(tl[i]) + (i ? gap : 0);
+    static const int pads[4] = { 28, 22, 18, 14 }, gaps[4] = { 6, 4, 3, 2 };
+    int total = 0, gap = 6, tx, step, fit = 0;
+    for (step = 0; step < 8 && !fit; step++) {
+        if (step == 4) { if (acc_icon) break; acc_icon = 1; aw = 34; }   /* solo icono y se vuelve a probar con relleno normal */
+        tab_pad = pads[step % 4]; gap = gaps[step % 4];
+        ax = gx - 10 - aw;
+        for (total = 0, i = 0; i < 4; i++) total += tab_w(tl[i]) + (i ? gap : 0);
+        fit = total <= (ax - 12) - (lx + 12);
+    }
+    ax = gx - 10 - aw;
+    if (ui_button(ax, (TOP_H - ah) / 2, aw, ah, acc_icon ? NULL : login_lab, IC_USER, auth_ready() ? BS_NORMAL : BS_ACCENT, 0)) act = TB_ACCOUNT;
     tx = SCR_W / 2 - total / 2;
     if (tx + total > ax - 12) tx = ax - 12 - total;
     if (tx < lx + 12) tx = lx + 12;

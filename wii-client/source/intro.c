@@ -21,6 +21,7 @@
 #include <math.h>
 #include "gfx.h"
 #include "tv.h"
+#include "dlog.h"
 #include "intro_music_kwad.h"
 #include "intro_logo_kwa.h"
 
@@ -181,18 +182,24 @@ int intro_run(void) {
             skip = 1;
             if (d & WPAD_BUTTON_B) intro_music_stop();
         }
-        int ready = (net_done || ms > MAX_NET_MS) && (skip || ms >= MIN_MS);
+        int ready = (net_done || ms > MAX_NET_MS - 300 - 250) && (skip || ms >= MIN_MS);   /* el fundido (300 ms) y ~250 ms de margen entran en el tope */
         if (ready && !tout) tout = gettime();
         int out_ms = tout ? (int)ticks_to_millisecs(gettime() - tout) : -1;
         draw(ms, out_ms);
         gfx_present();
         if (out_ms >= 300) break;
+        /* tope duro: si el proximo cuadro pasaria MAX_NET_MS sin red, se corta aca (en Dolphin los cuadros de la intro
+         * pueden tardar >100 ms y el fundido terminaba ~20.05 s) */
+        { static int prev_ms = 0; int now_ms = (int)ticks_to_millisecs(gettime() - t0), fdt = now_ms - prev_ms; prev_ms = now_ms; if (!net_done && now_ms + fdt >= MAX_NET_MS) break; }
     }
     if (net_th != LWP_THREAD_NULL) {
-        /* tope de 20 s: sin red no se queda colgado en "Iniciando la red..." (el hilo termina solo) */
-        if (!net_done) { u64 w0 = gettime(); sui_busy("TwitchWii", T("Iniciando la red...")); while (!net_done && ticks_to_millisecs(gettime() - w0) < 20000) { ui_busy_tick(); VIDEO_WaitVSync(); } sui_busy_end(); }
+        /* r5: tope TOTAL de MAX_NET_MS contado desde t0 (-17 ms: un VSync de margen) (antes habia una segunda espera de hasta 20 s mas
+         * con "Iniciando la red...": 24-26 s sin red, ~40 s con la red colgada). Aqui ya se agoto el tope,
+         * asi que se sigue sin red; el hilo termina solo y si la red aparece despues, sh_net_up() lo nota. */
+        if (!net_done && ticks_to_millisecs(gettime() - t0) < MAX_NET_MS - 17) { sui_busy("TwitchWii", T("Iniciando la red...")); while (!net_done && ticks_to_millisecs(gettime() - t0) < MAX_NET_MS - 17) { ui_busy_tick(); VIDEO_WaitVSync(); } sui_busy_end(); }
         if (net_done) LWP_JoinThread(net_th, NULL); else net_res = 0;
         net_th = LWP_THREAD_NULL;
     }
+    dlog("intro: red %s a los %u ms (tope %d ms)", net_res ? "lista" : "NO disponible", (unsigned)ticks_to_millisecs(gettime() - t0), MAX_NET_MS);
     return net_res;
 }

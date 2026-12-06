@@ -83,6 +83,7 @@ void ui_panel(int x, int y, int w, int h, const char *title);
 void ui_spinner(int cx, int cy, int r);
 int  ui_wrap(const void *font, const char *text, int maxw, char ***lines);
 void ui_toast(const char *msg);
+void ui_notice(const char *msg);   /* aviso fijo (se dibuja donde el toast cuando no hay toast); NULL lo quita */
 void qr_draw(const char *url);          /* mismo renderer que el login QR */
 void ui_draw_toast(int ybottom);
 int  ui_toast_visible(void);
@@ -120,6 +121,7 @@ typedef struct {
 } sh_resp_t;
 int   sh_net_ready(void);
 void  sh_net_retry(void);
+int   sh_net_up(void);     /* 1 si la red ya esta lista (no intenta nada) */
 void  sh_net_hold(int on);   /* 1: load_live no reintenta la red (arranque sin red) */
 int   sh_cfg_read(const char *name, char *buf, int sz);
 int   sh_cfg_write(const char *name, const char *value);

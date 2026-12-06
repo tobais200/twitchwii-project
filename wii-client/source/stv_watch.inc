@@ -84,10 +84,10 @@ static int ctl_box(int cx, int cy, int bw, int bh, int act) {   /* zona de un ic
     return hov;
 }
 static void fmt_pos(double t, char *o, int sz) { fmt_dur(t < 0 ? 0 : (int)t, o, sz); }
-static char seek_tip[24]; static int seek_tip_x, seek_tip_y;
+static char seek_tip[24]; static int seek_tip_x, seek_tip_y, time_x0 = 0, time_x1 = 0;   /* r6: zona del texto de tiempo (la burbuja no lo tapa) */
 static void draw_ctrl_bar(int x, int y, int w, int h, int fullscreen) {
     char up[24], q[64];
-    seek_tip[0] = 0;
+    seek_tip[0] = 0; time_x0 = time_x1 = 0;
     int cy = y + h / 2, st = tp_state(), paused = tp_paused();
     gfx_rect(x, y, w, h, 0x111114);
     if (watching_vod) {
@@ -160,6 +160,7 @@ static void draw_ctrl_bar(int x, int y, int w, int h, int fullscreen) {
         fmt_pos(seek_drag ? drag_frac * dur : tp_position(), a, sizeof(a)); fmt_pos(dur, b, sizeof(b));
         if (dur > 0) snprintf(t, sizeof(t), "%s / %s", a, b); else snprintf(t, sizeof(t), "%s", a);
         gfx_text(&font_small, tx, cy - font_small.line_h / 2 + 1, t, 0xFFFFFF);
+        time_x0 = tx; time_x1 = tx + gfx_text_w(&font_small, t);
     }
     /* derecha: calidad (pastilla: elegir), pantalla completa, chat */
     snprintf(q, sizeof(q), "%s", watching_vod ? (watching_clip ? T("Clip") : (k_server[0] ? T("VOD transcodificado") : T("VOD directo"))) : (k_server[0] ? pm_name(k_play_mode) : tp_mode_text()));
@@ -177,6 +178,7 @@ static void draw_ctrl_bar(int x, int y, int w, int h, int fullscreen) {
     if (seek_tip[0]) {   /* hora del punto de la barra (encima de los iconos) */
         int tw = gfx_text_w(&font_small, seek_tip) + 10, tx2 = seek_tip_x - tw / 2;
         if (tx2 < x + 2) tx2 = x + 2; if (tx2 + tw > x + w - 2) tx2 = x + w - 2 - tw;
+        if (time_x1 > time_x0 && tx2 < time_x1 + 6 && tx2 + tw > time_x0 - 6) tx2 = time_x1 + 8;   /* r6: no tapar el tiempo/estado */
         gfx_rrect(tx2, seek_tip_y, tw, 18, 4, 0x000000, 240); gfx_rframe(tx2, seek_tip_y, tw, 18, 4, 1, C_ACCENT, 255);
         gfx_text(&font_small, tx2 + 5, seek_tip_y + 1, seek_tip, 0xFFFFFF);
     }
