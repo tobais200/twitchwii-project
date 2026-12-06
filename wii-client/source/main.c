@@ -247,6 +247,12 @@ static void net_notice_update(void) {
     if (sh_net_up()) { net_notice = NULL; ui_notice(NULL); dlog("red: lista, se quita el aviso fijo"); }
     else ui_notice(net_notice);
 }
+/* r7: con el aviso fijo de "sin red" activo, los errores de red al cargar listas no salen como toast
+ * (el toast tapaba el aviso ~4 s; el error ya queda escrito en la pantalla) */
+static void net_err_toast(const char *err) {
+    if (net_notice && !sh_net_up()) { dlog("red: aviso fijo activo, sin toast: %s", err); return; }
+    ui_toast(err);
+}
 static void load_live(int reset) {
     if (net_notice) ui_notice(NULL);
     sh_net_retry();   /* Actualizar: reintenta la red aunque haya fallado hace poco */
@@ -266,7 +272,7 @@ static void load_live(int reset) {
     live_loaded = 1;
     live_more = r > 0 && more;
     snprintf(live_err, sizeof(live_err), "%s", r < 0 ? err : "");
-    if (r < 0) ui_toast(err);
+    if (r < 0) net_err_toast(err);
     LOG("live[%s]: r=%d n=%d more=%d mock=%d err=%s", cur_game, r, live.n, live_more, k_last_mock, err);
     if (!cur_game[0] && r > 0 && reset) {      /* la barra lateral sigue el feed general */
         int i; klist_clear(&side);
@@ -304,7 +310,7 @@ static void load_browse(void) {
     bloaded = 1; bsel = 0; bscroll = bscroll_t = 0;
     bcats_more = r > 0 && more;
     snprintf(berr, sizeof(berr), "%s", r < 0 ? err : "");
-    if (r < 0) ui_toast(err);
+    if (r < 0) net_err_toast(err);
     if (bcats.n && !nhome_cats) load_home_cats();
     LOG("categories: r=%d n=%d more=%d err=%s", r, bcats.n, bcats_more, err);
 }
@@ -318,7 +324,7 @@ static void load_browse_more(void) {
     BUSY(r = tw_categories_page(&bcats, &more, err, sizeof(err)));
     sui_busy_end();
     bcats_more = r > 0 && more;
-    if (r < 0) { snprintf(berr, sizeof(berr), "%s", err); ui_toast(err); }
+    if (r < 0) { snprintf(berr, sizeof(berr), "%s", err); net_err_toast(err); }
     bcats_loading = 0;
     LOG("categories more: r=%d n=%d more=%d err=%s", r, bcats.n, bcats_more, err);
 }
@@ -337,7 +343,7 @@ static void do_cat_search(void) {
     sui_busy_end();
     bloaded = 1; bsel = 0; bscroll = bscroll_t = 0; bcats_more = 0;
     snprintf(berr, sizeof(berr), "%s", r < 0 ? err : "");
-    if (r < 0) ui_toast(err);
+    if (r < 0) net_err_toast(err);
     screen = SCR_BROWSE;
     LOG("cat_search '%s': r=%d n=%d err=%s", cat_search_q, r, bcats.n, err);
 }
@@ -386,7 +392,7 @@ static void open_channel(const kstream_t *from, const char *slug) {
     int r; BUSY(r = tw_channel(slug, &chan, vods, 8, &nvods, err, sizeof(err)));
     sui_busy_end();
     snprintf(chan_err, sizeof(chan_err), "%s", r < 0 ? err : "");
-    if (r < 0 && !from) { ui_toast(err); return; }
+    if (r < 0 && !from) { net_err_toast(err); return; }
     if (r < 0) nvods = 0;
     LOG("channel %s: r=%d live=%d viewers=%d cat=%s vods=%d err=%s", slug, r, chan.live, chan.viewers, chan.cat, nvods, err);
     chan_focus = chan.live > 0 ? 0 : (nvods ? 6 : 5);
@@ -1440,11 +1446,12 @@ int main(int argc, char **argv) {
 #ifdef KBD_BENCH
     { char kbq[40] = ""; ui_set_backdrop(draw_home); sui_text_input(T("Buscar"), T("Escrib\xc3\xad el nombre de un canal"), kbq, sizeof(kbq) - 1); quit = 1; }
 #endif
-    if (!net) { sh_net_hold(1); load_live(1); sh_net_hold(0); }   /* la pantalla muestra "sin red" en vez de quedar en "Cargando..." */
-    if (!net) {   /* r5: aviso fijo (antes un toast de 4.3 s) hasta que la red aparezca o se reintente */
+    if (!net) {   /* r5: aviso fijo (antes un toast de 4.3 s) hasta que la red aparezca o se reintente.
+                   * r7: se arma ANTES de cargar la lista, asi aparece apenas se rinde la intro (20 s) y sin el toast de error */
         net_notice = hw_console() == HW_MINI ? T("Sin conexi\xc3\xb3n de red. La Wii mini necesita un adaptador LAN USB (activalo una vez con Ethernet Enabler).")
                                              : T("Sin conexi\xc3\xb3n de red; toc\xc3\xa1 Actualizar para reintentar.");
         ui_notice(net_notice); dlog("red: sin conexion, aviso fijo en pantalla");
+        sh_net_hold(1); load_live(1); sh_net_hold(0);   /* la pantalla muestra "sin red" en vez de quedar en "Cargando..." */
     }
     else {
         check_server();
