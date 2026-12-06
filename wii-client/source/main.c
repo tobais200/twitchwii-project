@@ -1570,7 +1570,7 @@ int main(int argc, char **argv) {
                     else if (k_server[0]) ui_toast(T("Con servidor companion el modo se elige en Ajustes > Modo de video."));
                     else {
                         char a0[64], a1[64], a2[64]; char *it[3] = { a0, a1, a2 }; int sel = tp_quality();
-                        snprintf(a0, sizeof(a0), "%s", T("AutomÃ¡tica (hasta 360p)"));
+                        snprintf(a0, sizeof(a0), "%s", T("Autom\xc3\xa1tica (hasta 360p)"));
                         snprintf(a1, sizeof(a1), "%s", T("160p (liviana)"));
                         snprintf(a2, sizeof(a2), "%s", T("Solo audio"));
                         u32 r = sui_list(T("Calidad del video"), T("A: elegir  B: cancelar"), it, 3, &sel);
