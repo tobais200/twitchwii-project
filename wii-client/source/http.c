@@ -2,6 +2,8 @@
  * http.c - HTTP/HTTPS (libcurl + mbedTLS) y JSON minimo (TwitchWii; adaptado de KickWii / Google for Wii)
  */
 #define _GNU_SOURCE
+#include <unistd.h>
+#include <ogc/lwp_watchdog.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,14 +48,31 @@ static int sh_progress_cb(void *c, curl_off_t a, curl_off_t b, curl_off_t d, cur
     return (in_poll() & WPAD_BUTTON_HOME) ? 1 : 0;
 }
 
+/* Sin red (p. ej. Wii mini sin adaptador LAN USB) cada intento de net_init puede tardar varios segundos:
+ * un fallo se recuerda 15 s y, si otro hilo ya lo esta intentando, no se espera (la UI no se cuelga). */
+static volatile int net_ok = 0, net_busy = 0;
+static u64 net_fail_t = 0;
+static int net_failed_once = 0, net_hold = 0;
 int sh_net_ready(void) {
     int i, r;
-    for (i = 0; i < 3; i++) {
+    if (net_ok) return 1;
+    if (net_busy) return 0;
+    if (net_fail_t && ticks_to_millisecs(gettime() - net_fail_t) < 15000) return 0;
+    net_busy = 1;
+    for (i = 0; i < (net_failed_once ? 1 : 3) && !net_ok; i++) {   /* tras un fallo, 1 intento por Actualizar */
+#ifdef HW_TEST_NONET
+        usleep(8000 * 1000); r = -116;   /* prueba: imita net_init fallando lento (Wii mini sin adaptador LAN) */
+#else
         r = wiisocket_init();
-        if (r == 0 || r == 1) return 1;
+#endif
+        if (r == 0 || r == 1) net_ok = 1;
     }
-    return 0;
+    if (!net_ok) { net_fail_t = gettime(); net_failed_once = 1; }
+    net_busy = 0;
+    return net_ok;
 }
+void sh_net_retry(void) { if (!net_hold) net_fail_t = 0; }
+void sh_net_hold(int on) { net_hold = on; }
 
 int sh_request(const char *method, const char *url, const char *const *headers,
                const char *body, const char *ua, sh_resp_t *r) {

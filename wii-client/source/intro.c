@@ -189,8 +189,10 @@ int intro_run(void) {
         if (out_ms >= 300) break;
     }
     if (net_th != LWP_THREAD_NULL) {
-        if (!net_done) { sui_busy("TwitchWii", T("Iniciando la red...")); while (!net_done) { ui_busy_tick(); VIDEO_WaitVSync(); } sui_busy_end(); }
-        LWP_JoinThread(net_th, NULL); net_th = LWP_THREAD_NULL;
+        /* tope de 20 s: sin red no se queda colgado en "Iniciando la red..." (el hilo termina solo) */
+        if (!net_done) { u64 w0 = gettime(); sui_busy("TwitchWii", T("Iniciando la red...")); while (!net_done && ticks_to_millisecs(gettime() - w0) < 20000) { ui_busy_tick(); VIDEO_WaitVSync(); } sui_busy_end(); }
+        if (net_done) LWP_JoinThread(net_th, NULL); else net_res = 0;
+        net_th = LWP_THREAD_NULL;
     }
     return net_res;
 }

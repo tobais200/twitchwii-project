@@ -9,6 +9,7 @@
  * Datos publicos con login opcional. No afiliado a Twitch ni a Nintendo.
  */
 #define _GNU_SOURCE
+#include "hwcompat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -241,6 +242,7 @@ static const kstream_t *filtered_stream(int i) {
 
 /* ---------------------------------------------------------------- red (a pedido) */
 static void load_live(int reset) {
+    sh_net_retry();   /* Actualizar: reintenta la red aunque haya fallado hace poco */
     ui_backdrop_suspend(1);
     char err[220] = "";
     int more = 0;
@@ -1405,6 +1407,7 @@ int main(int argc, char **argv) {
     t_start = gettime();
     dlog_init(fat_ok);   /* log de diagnostico en sd:/apps/TwitchWii/log.txt (como KickWii) */
     dlog("TwitchWii " TV_VERSION " | IOS %d | pantalla %s | SD %s", IOS_GetVersion(), gfx_widescreen() ? "16:9" : "4:3", fat_ok ? "ok" : "no");
+    hw_log_info(dlog);
     guard_init();        /* vigilante del hilo principal (HOME de emergencia, log, corta sockets) */
     {
         extern unsigned char __bss_end[];
@@ -1429,7 +1432,9 @@ int main(int argc, char **argv) {
 #ifdef KBD_BENCH
     { char kbq[40] = ""; ui_set_backdrop(draw_home); sui_text_input(T("Buscar"), T("Escrib\xc3\xad el nombre de un canal"), kbq, sizeof(kbq) - 1); quit = 1; }
 #endif
-    if (!net) ui_toast(T("La red no est\xc3\xa1 lista; toc\xc3\xa1 Actualizar para reintentar."));
+    if (!net) { sh_net_hold(1); load_live(1); sh_net_hold(0); }   /* la pantalla muestra "sin red" en vez de quedar en "Cargando..." */
+    if (!net) ui_toast(hw_console() == HW_MINI ? T("Sin conexi\xc3\xb3n de red. La Wii mini necesita un adaptador LAN USB (activalo una vez con Ethernet Enabler).")
+                                               : T("Sin conexi\xc3\xb3n de red; toc\xc3\xa1 Actualizar para reintentar."));
     else {
         check_server();
         if(auth_due())auth_ensure();
@@ -1795,5 +1800,6 @@ int main(int argc, char **argv) {
     dlog("salida"); dlog_flush(1);
     if (atlog) fclose(atlog);
     gfx_black_now();
+    hw_shutdown();
     return 0;
 }

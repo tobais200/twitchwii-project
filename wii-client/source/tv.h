@@ -119,6 +119,8 @@ typedef struct {
     char   err[256];
 } sh_resp_t;
 int   sh_net_ready(void);
+void  sh_net_retry(void);
+void  sh_net_hold(int on);   /* 1: load_live no reintenta la red (arranque sin red) */
 int   sh_cfg_read(const char *name, char *buf, int sz);
 int   sh_cfg_write(const char *name, const char *value);
 char *sh_strdup(const char *s);

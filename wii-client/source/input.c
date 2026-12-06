@@ -2,6 +2,7 @@
  * input.c - Wiimote (botones + puntero IR), Classic, mando de GameCube (stick =
  * puntero virtual) y teclado USB unificados en bits WPAD_BUTTON_*.
  */
+#include "hwcompat.h"
 #include <gccore.h>
 #include <ogc/lwp_watchdog.h>
 #include <wiiuse/wpad.h>
@@ -145,7 +146,8 @@ void in_flush(void) {
     guard_beat();
     WPAD_ScanPads();
     PAD_ScanPads();
-    flush_held = map_classic(WPAD_ButtonsHeld(0)) | map_gc(PAD_ButtonsHeld(0));
+    hw_drc_scan();
+    flush_held = map_classic(WPAD_ButtonsHeld(0)) | map_gc(PAD_ButtonsHeld(0)) | hw_drc_btn(1);
     inj_btn = 0;
     kq_head = kq_tail;
     rep_btn = 0; rep_cnt = 0;
@@ -165,8 +167,9 @@ u32 in_poll(void) {
     u64 now;
     WPAD_ScanPads();
     PAD_ScanPads();
-    d = map_classic(WPAD_ButtonsDown(0)) | map_gc(PAD_ButtonsDown(0));
-    held = map_classic(WPAD_ButtonsHeld(0)) | map_gc(PAD_ButtonsHeld(0));
+    hw_drc_scan();
+    d = map_classic(WPAD_ButtonsDown(0)) | map_gc(PAD_ButtonsDown(0)) | hw_drc_btn(0);
+    held = map_classic(WPAD_ButtonsHeld(0)) | map_gc(PAD_ButtonsHeld(0)) | hw_drc_btn(1);
     d |= inj_btn; inj_btn = 0;
     if (flush_held) { d &= ~flush_held; flush_held &= held; }
     in_plus_track(held, d);
@@ -191,6 +194,7 @@ u32 in_poll(void) {
         in_ptr.valid = wd->ir.x >= 0 && wd->ir.x < FB_W; in_ptr.idle = 0;
     } else {
         int sx = PAD_StickX(0), sy = PAD_StickY(0);
+        hw_drc_stick(&sx, &sy);   /* Wii U GamePad (inyectado VC) */
         /* Classic left stick: same virtual pointer as the GameCube stick (0 deg = up, 90 = right). */
         if (wd && wd->exp.type == WPAD_EXP_CLASSIC && wd->exp.classic.ljs.mag > 0.15f) {
             float a = wd->exp.classic.ljs.ang * (3.14159265f / 180.f);
