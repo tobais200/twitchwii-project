@@ -13,7 +13,7 @@ The interface is available in English, Spanish, French, German, Italian, Dutch, 
 
 The Wii talks to Twitch over HTTPS for thumbnails, avatars, box art, banners, public VODs, and chat.
 
-Requires IOS58. It is part of System Menu 4.3 and is also on the Wii U (vWii) and the Wii mini; the Homebrew Channel starts the app on IOS58. Wii mini users: IOS58 must be present (do not replace it with a regular Wii IOS). Works on Wii, on Wii U in Wii mode (the picture is set to 16:9 on the Wii U; the GamePad mirrors the TV, but its buttons only work in a Wii VC inject) and on Wii mini (no SD card: settings, session and log are saved on USB; network only with a USB LAN adapter, enabled once with Ethernet Enabler, otherwise the app says there is no network connection).
+Requires IOS58. It is part of System Menu 4.3 and is also on the Wii U (vWii) and the Wii mini; the Homebrew Channel starts the app on IOS58. Wii mini users: IOS58 must be present (do not replace it with a regular Wii IOS). Works on Wii, on Wii U in Wii mode (the picture is set to 16:9 on the Wii U; the GamePad mirrors the TV, but its buttons only work in a Wii VC inject) and on Wii mini (no SD card: settings and session are saved on USB; in the channel (WAD) version they are saved in the Wii internal memory when there is no SD card or USB drive, so the only USB port can be used for the network adapter; network only with a USB LAN adapter, enabled once with Ethernet Enabler, otherwise the app says there is no network connection).
 
 Controls: Wii Remote pointer and buttons, including the D-Pad. A Classic Controller, a GameCube controller, and a USB keyboard are also supported.
 

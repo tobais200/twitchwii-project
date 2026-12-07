@@ -59,3 +59,15 @@ int fs_data_dirs(const char *app, char dirs[2][96], int create) {
     }
     return k;
 }
+
+/* donde se guarda la configuracion, la sesion y los favoritos: SD, USB y, sin ninguno, la memoria
+ * interna (nand:/ solo existe en el canal WAD, ver nandfs.c). Se escribe en dirs[0]; se lee en orden. */
+int fs_cfg_dirs(const char *app, char dirs[3][96], int create) {
+#ifdef TEST_FORCE_NAND
+    int k = 0; (void)create;   /* SOLO prueba en Dolphin: la SD queda para el log, la configuracion va a la NAND */
+#else
+    int k = fs_data_dirs(app, dirs, create);
+#endif
+    if (dev_ok("nand:/")) snprintf(dirs[k++], 96, "nand:/");
+    return k;
+}

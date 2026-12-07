@@ -51,18 +51,18 @@ static int find_fav(const char*slug){for(int i=0;i<nfavs;i++)if(!strcmp(favorite
 /* Favoritos: igual que la configuracion, SD si esta montada y si no USB (<dev>:/apps/<app>/favoritos.txt,
  * misma ruta y formato de siempre: un canal por linea). Se leen del primer dispositivo que los tenga (SD, despues
  * USB) y se guardan en la SD o, sin SD, en el USB. Sin ninguno no se toca nada (fsguard evita el cuelgue). */
-static int fav_dirs(char d[2][96],int create){
+static int fav_dirs(char d[3][96],int create){
 #ifdef SOCIAL_HOST_TEST
  (void)create;snprintf(d[0],96,"%s",TV_CFG_DIR);return 1;
 #else
- return fs_data_dirs(TV_APP_NAME,d,create);
+ return fs_cfg_dirs(TV_APP_NAME,d,create);
 #endif
 }
-static FILE*fav_open(void){char d[2][96],p[128];int nd=fav_dirs(d,0);for(int i=0;i<nd;i++)for(int b=0;b<2;b++){snprintf(p,sizeof(p),"%sfavoritos.txt%s",d[i],b?".bak":"");FILE*f=fopen(p,"rb");if(f)return f;}return NULL;}
+static FILE*fav_open(void){char d[3][96],p[128];int nd=fav_dirs(d,0);for(int i=0;i<nd;i++)for(int b=0;b<2;b++){snprintf(p,sizeof(p),"%sfavoritos.txt%s",d[i],b?".bak":"");FILE*f=fopen(p,"rb");if(f)return f;}return NULL;}
 static void favorites_load(void){if(loaded)return;loaded=1;nfavs=0;FILE*f=fav_open();if(!f)return;char line[256],name[48];while(fgets(line,sizeof(line),f)){if(!strchr(line,'\n')&&!feof(f)){int c;while((c=fgetc(f))!=EOF&&c!='\n');continue;}line[strcspn(line,"\r\n")]=0;if(nfavs<64&&canonical(line,name,sizeof(name))&&find_fav(name)<0)snprintf(favorites[nfavs++],48,"%s",name);}fclose(f);}
 int social_favorite(const char*slug){char n[48];if(!canonical(slug,n,sizeof(n)))return 0;favorites_load();return find_fav(n)>=0;}
 int social_toggle_favorite(const char*slug){char n[48];if(!canonical(slug,n,sizeof(n)))return 0;favorites_load();char backup[64][48];memcpy(backup,favorites,sizeof(backup));int old=nfavs,idx=find_fav(n);if(idx>=0){if(idx<nfavs-1)memmove(favorites[idx],favorites[idx+1],(nfavs-idx-1)*48);nfavs--;}else{if(nfavs==64){snprintf(status_text,sizeof(status_text),T("Límite: 64 favoritos locales"));return 0;}snprintf(favorites[nfavs++],48,"%s",n);}
- char d[2][96],fn[128],tmp[128],bak[128];int ok=fav_dirs(d,1)>0;FILE*f=NULL;
+ char d[3][96],fn[128],tmp[128],bak[128];int ok=fav_dirs(d,1)>0;FILE*f=NULL;
  if(ok){snprintf(fn,sizeof(fn),"%sfavoritos.txt",d[0]);snprintf(tmp,sizeof(tmp),"%s.tmp",fn);snprintf(bak,sizeof(bak),"%s.bak",fn);f=fopen(tmp,"wb");ok=f!=NULL;}
  if(f){for(int i=0;i<nfavs;i++)if(fprintf(f,"%s\n",favorites[i])<0)ok=0;if(fclose(f))ok=0;}
  if(ok){remove(bak);int had=rename(fn,bak)==0;if(rename(tmp,fn)){if(had)rename(bak,fn);ok=0;}else remove(bak);}

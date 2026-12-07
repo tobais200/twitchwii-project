@@ -72,18 +72,18 @@ static int identifier(const char*s){size_t n=strlen(s);if(n<4||n>128||strstr(s,"
  * Antes era siempre sd:/: sin SD (solo USB) el guardado fallaba y la cuenta
  * quedaba solo en RAM, asi que al salir y volver a entrar se perdia. */
 #ifdef AUTH_HOST_TEST
-static int cfg_dirs(char d[2][96],int create){(void)create;snprintf(d[0],96,"%s",TV_CFG_DIR);mkdir(TV_CFG_DIR,0777);return 1;}
+static int cfg_dirs(char d[3][96],int create){(void)create;snprintf(d[0],96,"%s",TV_CFG_DIR);mkdir(TV_CFG_DIR,0777);return 1;}
 #else
-static int cfg_dirs(char d[2][96],int create){return fs_data_dirs(TV_APP_NAME,d,create);}
+static int cfg_dirs(char d[3][96],int create){return fs_cfg_dirs(TV_APP_NAME,d,create);}
 #endif
 static int atom(const char *fn,const void *bytes,size_t n){
- char d[2][96];if(cfg_dirs(d,1)<1)return 0;
+ char d[3][96];if(cfg_dirs(d,1)<1)return 0;
  char path[192],tmp[256],bak[256];snprintf(path,sizeof(path),"%s%s",d[0],fn);snprintf(tmp,sizeof(tmp),"%s.tmp",path);snprintf(bak,sizeof(bak),"%s.bak",path);
  FILE*f=fopen(tmp,"wb");if(!f)return 0;int ok=fwrite(bytes,1,n,f)==n;ok=fflush(f)==0&&ok;ok=fclose(f)==0&&ok;if(!ok){remove(tmp);return 0;}
  remove(bak);int had=rename(path,bak)==0;if(rename(tmp,path)){if(had)rename(bak,path);remove(tmp);return 0;}remove(bak);return 1;
 }
-static int readfile(const char *fn,char *buf,int cap){char d[2][96];int nd=cfg_dirs(d,0);for(int i=0;i<nd;i++)for(int b=0;b<2;b++){char path[256];snprintf(path,sizeof(path),"%s%s%s",d[i],fn,b?".bak":"");FILE*f=fopen(path,"rb");if(!f)continue;size_t n=fread(buf,1,cap-1,f);int extra=fgetc(f);fclose(f);buf[n]=0;if(extra==EOF&&n)return (int)n;}buf[0]=0;return 0;}
-static void erasefile(const char*fn){char d[2][96];int nd=cfg_dirs(d,0);const char *suffix[]={"",".bak",".tmp"};for(int i=0;i<nd;i++)for(int k=0;k<3;k++){char p[256];snprintf(p,sizeof(p),"%s%s%s",d[i],fn,suffix[k]);remove(p);}}
+static int readfile(const char *fn,char *buf,int cap){char d[3][96];int nd=cfg_dirs(d,0);for(int i=0;i<nd;i++)for(int b=0;b<2;b++){char path[256];snprintf(path,sizeof(path),"%s%s%s",d[i],fn,b?".bak":"");FILE*f=fopen(path,"rb");if(!f)continue;size_t n=fread(buf,1,cap-1,f);int extra=fgetc(f);fclose(f);buf[n]=0;if(extra==EOF&&n)return (int)n;}buf[0]=0;return 0;}
+static void erasefile(const char*fn){char d[3][96];int nd=cfg_dirs(d,0);const char *suffix[]={"",".bak",".tmp"};for(int i=0;i<nd;i++)for(int k=0;k<3;k++){char p[256];snprintf(p,sizeof(p),"%s%s%s",d[i],fn,suffix[k]);remove(p);}}
 static char saved_login[64];
 static int relay_ok(const char*s){
  if(!s||strlen(s)<9||strlen(s)>350||strstr(s,"TODO")||strstr(s,"PLACEHOLDER")||strpbrk(s,"?#@ \r\n\t"))return 0;

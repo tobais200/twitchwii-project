@@ -199,12 +199,12 @@ static void sh_json_escape_unused(const char *in, char *out, int outsz) {
 
 /* ---- configuracion en sd:/apps/google-wii/ (o usb:) ---- */
 int sh_cfg_read(const char *name, char *buf, int sz) {
-    const char *dirs[] = { "sd:/apps/TwitchWii/", "usb:/apps/TwitchWii/" };
-    char path[160];
-    int i;
+    /* SD, USB y (canal WAD) NAND; si el archivo quedo a medias se usa la copia .bak */
+    char d[3][96], path[192];
+    int i, k, nd = fs_cfg_dirs(TV_APP_NAME, d, 0);
     buf[0] = 0;
-    for (i = 0; i < 2; i++) {
-        snprintf(path, sizeof(path), "%s%s", dirs[i], name);
+    for (i = 0; i < nd; i++) for (k = 0; k < 2; k++) {
+        snprintf(path, sizeof(path), "%s%s%s", d[i], name, k ? ".bak" : "");
         FILE *f = fopen(path, "rb");
         if (!f) continue;
         char tmp[1024];
@@ -222,14 +222,22 @@ int sh_cfg_read(const char *name, char *buf, int sz) {
 }
 
 int sh_cfg_write(const char *name, const char *value) {
-    /* SD si esta montada, si no USB (antes solo sd:/). */
-    char d[2][96], path[192];
-    if (fs_data_dirs(TV_APP_NAME, d, 1) < 1) return -1;
+    /* SD si esta montada, si no USB, si no (canal WAD) la NAND. Seguro: .tmp -> rename (la version vieja
+     * queda en .bak hasta que el rename termina). */
+    char d[3][96], path[192], tmp[200], bak[200];
+    if (fs_cfg_dirs(TV_APP_NAME, d, 1) < 1) return -1;
     snprintf(path, sizeof(path), "%s%s", d[0], name);
-    FILE *f = fopen(path, "wb");
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path); snprintf(bak, sizeof(bak), "%s.bak", path);
+    FILE *f = fopen(tmp, "wb");
     if (!f) return -1;
-    fprintf(f, "%s\n", value);
-    return fclose(f) == 0 ? 0 : -1;
+    int ok = fprintf(f, "%s\n", value) > 0;
+    if (fclose(f)) ok = 0;
+    if (!ok) { remove(tmp); return -1; }
+    remove(bak);
+    int had = rename(path, bak) == 0;
+    if (rename(tmp, path)) { if (had) rename(bak, path); remove(tmp); return -1; }
+    remove(bak);
+    return 0;
 }
 
 char *sh_html_to_text(const char *html) {

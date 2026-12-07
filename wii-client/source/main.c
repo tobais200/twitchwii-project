@@ -66,7 +66,7 @@ static int chat_write_pressed,watch_social_pressed;
 
 enum { SCR_HOME = 0, SCR_BROWSE, SCR_SEARCH, SCR_CHAN, SCR_WATCH, SCR_CLIPS, SCR_FOLLOW };
 static int screen = SCR_HOME, prev_screen = SCR_HOME;
-static int fat_ok = 0, quit = 0;
+static int fat_ok = 0, nand_ok = 0, quit = 0;
 
 static klist_t live;                 /* feed en vivo (o de una categoria) */
 static char live_after[200] = "";
@@ -1372,6 +1372,9 @@ static int ndg = 0, idg = 0;
 u32 demo_hold = 0;
 static void demo_load(void) {
     FILE *f = fopen("sd:/apps/TwitchWii/guion.txt", "rb"); char l[128];
+#ifdef DEMO_GUION
+    if (!f) f = fmemopen((void *)DEMO_GUION, strlen(DEMO_GUION), "r");   /* prueba sin SD ni USB: guion compilado (-include) */
+#endif
     if (!f) return;
     while (ndg < 64 && fgets(l, sizeof(l), f)) {
         dg[ndg].a[0] = 0; dg[ndg].x = dg[ndg].y = 0;
@@ -1380,6 +1383,7 @@ static void demo_load(void) {
     }
     fclose(f); dlog("guion: %d ordenes", ndg);
 }
+static int demo_ro = 0;
 static u32 demo_tick(void) {
     u32 b = 0; double now = ticks_to_millisecs(gettime() - t_start) / 1000.0;
     while (idg < ndg && dg[idg].t <= now) {
@@ -1394,6 +1398,12 @@ static u32 demo_tick(void) {
             !strcmp(a, "1") ? WPAD_BUTTON_1 : !strcmp(a, "2") ? WPAD_BUTTON_2 : !strcmp(a, "PLUS") ? WPAD_BUTTON_PLUS : !strcmp(a, "MINUS") ? WPAD_BUTTON_MINUS : 0;
         else if (!strcmp(c, "canal")) { open_channel(NULL, a); if (screen == SCR_CHAN && chan.live > 0) start_watch(); }
         else if (!strcmp(c, "vod")) { int k = atoi(a); if (k >= 0 && k < nvods) start_vod(k); }
+        /* prueba de guardado (NAND): "unavez" = solo en el primer arranque se cambian aspecto/idiomas/favorito */
+        else if (!strcmp(c, "unavez")) { char b[8]; demo_ro = sh_cfg_read("prueba.txt", b, sizeof b); if (!demo_ro) sh_cfg_write("prueba.txt", "1"); }
+        else if (demo_ro && (!strcmp(c, "aspecto") || !strcmp(c, "uilang") || !strcmp(c, "lang") || !strcmp(c, "fav"))) ;
+        else if (!strcmp(c, "aspecto")) { gfx_set_aspect(dg[idg].x); cfg_save(); dlog("guion: aspecto %d", dg[idg].x); }
+        else if (!strcmp(c, "uilang")) { i18n_set(dg[idg].x); ui_lang_explicit = 1; cfg_save(); thumbs_flush(); }
+        else if (!strcmp(c, "lang")) next_language();
         else if (!strcmp(c, "acerca")) sui_text_view(T("Acerca de"), T("A/B: volver"), about_text());   /* captura de Acerca de */
         idg++;
     }
@@ -1418,7 +1428,8 @@ int main(int argc, char **argv) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
     i18n_init();               /* default: Wii system language (Spanish/French/German/Italian/Dutch), English otherwise */
     k_lang_default_from_ui();  /* stream-language filter default follows it until the user picks one */
-    if (fat_ok) cfg_load();    /* a language saved on SD/USB overrides the console language */
+    nand_ok = nandfs_init();   /* canal WAD: guardar en la memoria interna si no hay SD ni USB (Wii mini) */
+    if (fat_ok || nand_ok) cfg_load();    /* a language saved on SD/USB overrides the console language */
     t_start = gettime();
     dlog_init(fat_ok);   /* log de diagnostico en sd:/apps/TwitchWii/log.txt (como KickWii) */
     dlog("TwitchWii " TV_VERSION " | IOS %d | pantalla %s | SD %s", IOS_GetVersion(), gfx_widescreen() ? "16:9" : "4:3", fat_ok ? "ok" : "no");

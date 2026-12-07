@@ -25,6 +25,12 @@
 /* fsguard.c */
 int fs_dev_mounted(const char *path);
 int fs_data_dirs(const char *app, char dirs[2][96], int create);
+/* configuracion/sesion/favoritos: SD, USB y por ultimo la NAND (solo el canal WAD, ver nandfs.c) */
+int fs_cfg_dirs(const char *app, char dirs[3][96], int create);
+/* nandfs.c: canal WAD (Title ID propio); en la NAND solo /title/00010001/<id>/data */
+#define TV_TITLE_ID 0x0001000154545657ULL
+int nandfs_init(void);
+const char *nandfs_dir(void);
 
 /* ---- text.c ---- */
 int   cp_to_ascii(unsigned cp, char *out);
