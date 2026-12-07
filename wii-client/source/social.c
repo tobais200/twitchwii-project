@@ -48,13 +48,26 @@ int social_url(const char*slug,int sub,char*out,size_t cap){char name[48];if(!ca
 #ifndef SOCIAL_TWITCH
 static char favorites[64][48];static int nfavs,loaded;
 static int find_fav(const char*slug){for(int i=0;i<nfavs;i++)if(!strcmp(favorites[i],slug))return i;return -1;}
-static void favorites_load(void){if(loaded)return;loaded=1;nfavs=0;FILE*f=fopen(TV_CFG_DIR "favoritos.txt","rb");if(!f)f=fopen(TV_CFG_DIR "favoritos.txt.bak","rb");if(!f)return;char line[256],name[48];while(fgets(line,sizeof(line),f)){if(!strchr(line,'\n')&&!feof(f)){int c;while((c=fgetc(f))!=EOF&&c!='\n');continue;}line[strcspn(line,"\r\n")]=0;if(nfavs<64&&canonical(line,name,sizeof(name))&&find_fav(name)<0)snprintf(favorites[nfavs++],48,"%s",name);}fclose(f);}
+/* Favoritos: igual que la configuracion, SD si esta montada y si no USB (<dev>:/apps/<app>/favoritos.txt,
+ * misma ruta y formato de siempre: un canal por linea). Se leen del primer dispositivo que los tenga (SD, despues
+ * USB) y se guardan en la SD o, sin SD, en el USB. Sin ninguno no se toca nada (fsguard evita el cuelgue). */
+static int fav_dirs(char d[2][96],int create){
+#ifdef SOCIAL_HOST_TEST
+ (void)create;snprintf(d[0],96,"%s",TV_CFG_DIR);return 1;
+#else
+ return fs_data_dirs(TV_APP_NAME,d,create);
+#endif
+}
+static FILE*fav_open(void){char d[2][96],p[128];int nd=fav_dirs(d,0);for(int i=0;i<nd;i++)for(int b=0;b<2;b++){snprintf(p,sizeof(p),"%sfavoritos.txt%s",d[i],b?".bak":"");FILE*f=fopen(p,"rb");if(f)return f;}return NULL;}
+static void favorites_load(void){if(loaded)return;loaded=1;nfavs=0;FILE*f=fav_open();if(!f)return;char line[256],name[48];while(fgets(line,sizeof(line),f)){if(!strchr(line,'\n')&&!feof(f)){int c;while((c=fgetc(f))!=EOF&&c!='\n');continue;}line[strcspn(line,"\r\n")]=0;if(nfavs<64&&canonical(line,name,sizeof(name))&&find_fav(name)<0)snprintf(favorites[nfavs++],48,"%s",name);}fclose(f);}
 int social_favorite(const char*slug){char n[48];if(!canonical(slug,n,sizeof(n)))return 0;favorites_load();return find_fav(n)>=0;}
 int social_toggle_favorite(const char*slug){char n[48];if(!canonical(slug,n,sizeof(n)))return 0;favorites_load();char backup[64][48];memcpy(backup,favorites,sizeof(backup));int old=nfavs,idx=find_fav(n);if(idx>=0){if(idx<nfavs-1)memmove(favorites[idx],favorites[idx+1],(nfavs-idx-1)*48);nfavs--;}else{if(nfavs==64){snprintf(status_text,sizeof(status_text),T("Límite: 64 favoritos locales"));return 0;}snprintf(favorites[nfavs++],48,"%s",n);}
- FILE*f=fopen(TV_CFG_DIR "favoritos.txt.tmp","wb");int ok=f!=NULL;if(f){for(int i=0;i<nfavs;i++)if(fprintf(f,"%s\n",favorites[i])<0)ok=0;if(fclose(f))ok=0;}
- if(ok){remove(TV_CFG_DIR "favoritos.txt.bak");int had=rename(TV_CFG_DIR "favoritos.txt",TV_CFG_DIR "favoritos.txt.bak")==0;if(rename(TV_CFG_DIR "favoritos.txt.tmp",TV_CFG_DIR "favoritos.txt")){if(had)rename(TV_CFG_DIR "favoritos.txt.bak",TV_CFG_DIR "favoritos.txt");ok=0;}else remove(TV_CFG_DIR "favoritos.txt.bak");}
- if(!ok){nfavs=old;memcpy(favorites,backup,sizeof(backup));remove(TV_CFG_DIR "favoritos.txt.tmp");snprintf(status_text,sizeof(status_text),T("No se guardó el favorito: revisá la SD"));return 0;}
- snprintf(status_text,sizeof(status_text),T("Favorito SD actualizado. NO cambia tu cuenta Twitch."));return 1;
+ char d[2][96],fn[128],tmp[128],bak[128];int ok=fav_dirs(d,1)>0;FILE*f=NULL;
+ if(ok){snprintf(fn,sizeof(fn),"%sfavoritos.txt",d[0]);snprintf(tmp,sizeof(tmp),"%s.tmp",fn);snprintf(bak,sizeof(bak),"%s.bak",fn);f=fopen(tmp,"wb");ok=f!=NULL;}
+ if(f){for(int i=0;i<nfavs;i++)if(fprintf(f,"%s\n",favorites[i])<0)ok=0;if(fclose(f))ok=0;}
+ if(ok){remove(bak);int had=rename(fn,bak)==0;if(rename(tmp,fn)){if(had)rename(bak,fn);ok=0;}else remove(bak);}
+ if(!ok){nfavs=old;memcpy(favorites,backup,sizeof(backup));if(f)remove(tmp);snprintf(status_text,sizeof(status_text),T("No se guardó el favorito: revisá la SD/USB"));return 0;}
+ snprintf(status_text,sizeof(status_text),T("Favorito SD/USB actualizado. NO cambia tu cuenta Twitch."));return 1;
 }
 #else
 static char cached_slug[48],cached_login[64];static int followed=-1;static time_t last_query;
@@ -71,7 +84,7 @@ const char*social_label(const char*slug){
 #ifdef SOCIAL_TWITCH
  char n[48];if(canonical(slug,n,sizeof(n))&&auth_ready()&&!strcmp(cached_login,auth_login())&&!strcmp(cached_slug,n)&&followed==1)return T("Siguiendo");return T("Seguir (web)");
 #else
- return social_favorite(slug)?T("Favorito SD"):T("Seguir (web)");
+ return social_favorite(slug)?T("Favorito SD/USB"):T("Seguir (web)");
 #endif
 }
 #ifndef SOCIAL_HOST_TEST
@@ -95,8 +108,8 @@ void social_screen(const char*slug,int sub){char url[160];if(!social_url(slug,su
  wrap(282+OX,252,sub?T("No se comprueba ni se confirma una compra desde la Wii."):T("Volver / Actualizar consulta el estado real. Si falta permiso, autorizá otra vez en Ajustes."),300,C_DIM);
  if(!sub&&ui_button(42+OX,366,270,30,T("Actualizar estado"),IC_NEXT,BS_NORMAL,0))social_refresh(slug);
 #else
- wrap(282+OX,252,T("Twitch no publica tu estado de seguimiento. Favorito SD es solo un marcador local."),300,C_DIM);
- if(!sub&&ui_button(42+OX,366,270,30,social_favorite(slug)?T("Quitar favorito SD"):T("Guardar favorito SD"),IC_HEART,BS_ACCENT,0))social_toggle_favorite(slug);
+ wrap(282+OX,252,T("Twitch no publica tu estado de seguimiento. Favorito SD/USB es solo un marcador local."),300,C_DIM);
+ if(!sub&&ui_button(42+OX,366,270,30,social_favorite(slug)?T("Quitar favorito SD/USB"):T("Guardar favorito SD/USB"),IC_HEART,BS_ACCENT,0))social_toggle_favorite(slug);
 #endif
  gfx_text_fit(&font_small,38+OX,338,url,C_LINK,564);gfx_text_fit(&font_small,38+OX,405,sub?T("No hay cobros desde esta app."):T(status_text),C_DIM,560);int back=ui_button(430+OX,420,168,30,T("Volver"),IC_BACK,BS_NORMAL,0);ui_present();if(back)break;}
 #ifdef SOCIAL_TWITCH
@@ -137,7 +150,7 @@ int social_home(char*out,size_t cap){if(!out||!cap)return 0;out[0]=0;thumbs_paus
  const char*v=jpath(json,"pagination.cursor");if(v)jstr(v,next,sizeof(next));int more=next[0]&&strcmp(next,cursor);if(more)snprintf(labels[n++],180,T("Página siguiente"));free(json);for(int i=0;i<n;i++)items[i]=labels[i];int sel=0;
  u32 r=sui_list(T("Seguidos en vivo"),count?T("Helix oficial - A: abrir canal / B: volver"):T("Nadie en vivo en esta página - B: volver"),items,n,&sel);if(r!=WPAD_BUTTON_A)return 0;if(sel==0){cursor[0]=0;continue;}if(more&&sel==n-1){snprintf(cursor,sizeof(cursor),"%s",next);continue;}if(sel>0&&sel<=count){snprintf(out,cap,"%s",slugs[sel-1]);return 1;}}
 #else
- favorites_load();if(!nfavs){sui_text_view(T("Favoritos SD"), T("B: volver"),T("Todavía no hay favoritos locales. Abrí un canal > corazón Seguir > Guardar favorito SD. NO sigue al canal en tu cuenta Twitch."));return 0;}char*items[64];for(int i=0;i<nfavs;i++)items[i]=favorites[i];int sel=0;u32 r=sui_list(T("Favoritos SD (no son follows)"),T("A: abrir canal / B: volver - locales a esta SD"),items,nfavs,&sel);if(r==WPAD_BUTTON_A&&sel>=0&&sel<nfavs){snprintf(out,cap,"%s",favorites[sel]);return 1;}return 0;
+ favorites_load();if(!nfavs){sui_text_view(T("Favoritos SD/USB"), T("B: volver"),T("Todavía no hay favoritos locales. Abrí un canal > corazón Seguir > Guardar favorito SD/USB. NO sigue al canal en tu cuenta Twitch."));return 0;}char*items[64];for(int i=0;i<nfavs;i++)items[i]=favorites[i];int sel=0;u32 r=sui_list(T("Favoritos SD/USB (no son follows)"),T("A: abrir canal / B: volver - locales a esta SD/USB"),items,nfavs,&sel);if(r==WPAD_BUTTON_A&&sel>=0&&sel<nfavs){snprintf(out,cap,"%s",favorites[sel]);return 1;}return 0;
 #endif
 }
 #endif
