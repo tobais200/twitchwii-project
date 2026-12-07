@@ -1394,6 +1394,7 @@ static u32 demo_tick(void) {
             !strcmp(a, "1") ? WPAD_BUTTON_1 : !strcmp(a, "2") ? WPAD_BUTTON_2 : !strcmp(a, "PLUS") ? WPAD_BUTTON_PLUS : !strcmp(a, "MINUS") ? WPAD_BUTTON_MINUS : 0;
         else if (!strcmp(c, "canal")) { open_channel(NULL, a); if (screen == SCR_CHAN && chan.live > 0) start_watch(); }
         else if (!strcmp(c, "vod")) { int k = atoi(a); if (k >= 0 && k < nvods) start_vod(k); }
+        else if (!strcmp(c, "acerca")) sui_text_view(T("Acerca de"), T("A/B: volver"), about_text());   /* captura de Acerca de */
         idg++;
     }
     if (demo_hold) in_ptr.held |= demo_hold;
