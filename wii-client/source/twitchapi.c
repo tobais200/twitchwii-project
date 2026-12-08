@@ -383,6 +383,38 @@ int tw_live(const char *game, char *after, int asz, klist_t *out, int *more, cha
     return n;
 }
 
+/* ------------------------------------------------------------------ destacados (carrusel del Inicio)
+ * Los mismos "featuredStreams" que usa el carrusel de la portada de twitch.tv (modo directo, sin PC).
+ * Idioma = el filtro de directos (k_lang); miniatura 320x180. Con servidor companion no hay endpoint:
+ * devuelve 0 y el Inicio arma el carrusel con los primeros directos de la lista. */
+int tw_featured(klist_t *out, int max, int mature_ok, char *err, int esz) {
+    static char body[1400];
+    sh_resp_t r;
+    const char *d, *arr, *e;
+    int n = 0;
+    if (k_server[0]) return 0;
+    snprintf(body, sizeof(body),
+        "{\"query\":\"query($n:Int,$l:String,$m:Boolean){featuredStreams(first:$n,language:$l,acceptedMature:$m){stream{"
+        "title viewersCount createdAt previewImageURL(width:320,height:180) game{displayName slug} "
+        "broadcaster{login displayName profileImageURL(width:70) broadcastSettings{isMature language}}}}}\","
+        "\"variables\":{\"n\":%d,\"l\":%s%s%s,\"m\":%s}}",
+        max + 4, k_lang == 1 ? "" : "\"", k_lang == 1 ? "null" : k_langs[k_lang], k_lang == 1 ? "" : "\"", mature_ok ? "true" : "false");
+    d = gql(body, &r, err, esz);
+    if (!d) { sh_resp_free(&r); return -1; }
+    arr = jget(d, "featuredStreams");
+    for (e = arr ? jarr_first(arr) : NULL; e && n < max; e = jarr_next(e)) {
+        const char *node = jget(e, "stream");
+        if (!node || jis_null(node)) continue;
+        kstream_t *s = klist_add(out);
+        if (!s) break;
+        parse_gql_stream(node, s);
+        if (!s->slug[0]) { out->n--; continue; }
+        n++;
+    }
+    sh_resp_free(&r);
+    return n;
+}
+
 /* ------------------------------------------------------------------ categorias (Explorar) */
 static void style_cat(tcat_t *c) {
     unsigned h = 5381;

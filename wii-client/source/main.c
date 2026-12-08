@@ -50,6 +50,7 @@ static int chat_write_pressed,watch_social_pressed;
 #define CH       (TH + 50)
 #define MORE_H   34
 #define HERO_H   136
+#define CAR_H    194   /* carrusel destacado del Inicio (v1.5) */
 #define LIVE_HDR_H 54
 #define CAT_HDR_H 124
 /* explorar */
@@ -253,6 +254,36 @@ static void net_err_toast(const char *err) {
     if (net_notice && !sh_net_up()) { dlog("red: aviso fijo activo, sin toast: %s", err); return; }
     ui_toast(err);
 }
+/* carrusel destacado del Inicio (v1.5): los "featuredStreams" de la portada de twitch.tv. Si no hay
+ * (servidor companion, error o vacio) se usan los primeros directos de la lista del Inicio. Hasta 6. */
+#define CAR_MAX 6
+static kstream_t car_items[CAR_MAX];
+static int car_n = 0, car_sel = 0, car_from_feat = 0;
+static void load_featured(void) {
+    static klist_t fl;      /* chico: featuredStreams no trae etiquetas */
+    char err[220] = "";
+    int r = 0, i, j;
+    klist_clear(&fl);
+    if (!k_server[0]) { BUSY(r = tw_featured(&fl, CAR_MAX + 2, k_show_mature, err, sizeof(err))); }
+    car_n = 0; car_sel = 0;
+    for (i = 0; i < fl.n && car_n < CAR_MAX; i++) {
+        if (hidden_by_filter(&fl.v[i])) continue;
+        for (j = 0; j < car_n; j++) if (!strcmp(car_items[j].slug, fl.v[i].slug)) break;
+        if (j < car_n) continue;
+        car_items[car_n++] = fl.v[i];
+    }
+    car_from_feat = car_n > 0;
+    klist_clear(&fl);
+    for (i = 0; i < nflt && car_n < CAR_MAX; i++) {     /* completar / reemplazo con los directos del Inicio */
+        const kstream_t *s = filtered_stream(i);
+        if (!s) continue;
+        for (j = 0; j < car_n; j++) if (!strcmp(car_items[j].slug, s->slug)) break;
+        if (j < car_n) continue;
+        car_items[car_n++] = *s;
+    }
+    LOG("featured: r=%d n=%d from_featured=%d err=%s", r, car_n, car_from_feat, err);
+}
+
 static void load_live(int reset) {
     if (net_notice) ui_notice(NULL);
     sh_net_retry();   /* Actualizar: reintenta la red aunque haya fallado hace poco */
@@ -279,6 +310,7 @@ static void load_live(int reset) {
         for (i = 0; i < live.n && i < 14; i++) { kstream_t *s = klist_add(&side); if (s) *s = live.v[i]; }
     }
     rebuild_filter();
+    if (reset && !cur_game[0]) load_featured();   /* carrusel destacado (misma pantalla de carga) */
     sui_busy_end();
     ui_backdrop_suspend(0);
     net_notice_update();
@@ -1670,6 +1702,7 @@ int main(int argc, char **argv) {
             int ncards = nflt + (live_more ? 1 : 0);
             switch (h_act) {
             case HA_OPEN: { const kstream_t *card = filtered_stream(h_arg); sel = h_arg; if (card) open_channel(card, card->slug); continue; }
+            case HA_OPENCAR: if (h_arg >= 0 && h_arg < car_n) { kstream_t it = car_items[h_arg]; open_channel(&it, it.slug); } continue;
             case HA_MORE: load_live(0); continue;
             case HA_LANG: next_language(); load_live(1); continue;
             case HA_REFRESH: load_live(1); continue;
@@ -1681,17 +1714,31 @@ int main(int argc, char **argv) {
             }
             {   /* interfaz nueva: fila de categorias (Arriba desde la primera fila; Abajo vuelve a los directos) */
                 int nc = home_cat_n();
-                if (!nc) hrow = 0;
-                else if (hrow == 1) {
+                int ncar = (!cur_game[0] && car_n > 0) ? car_n : 0;
+                if (hrow == 1 && !nc) hrow = 0;
+                if (hrow == 2 && !ncar) hrow = nc ? 1 : 0;
+                if (hrow == 2) {   /* carrusel destacado: Izq/Der cambian, A abre el canal, Abajo baja */
+                    if (d & WPAD_BUTTON_LEFT)  car_move(-1);
+                    if (d & WPAD_BUTTON_RIGHT) car_move(1);
+                    if (d & WPAD_BUTTON_DOWN) hrow = nc ? 1 : 0;
+                    if (d & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) { scroll_t = 0; if (in_ptr.virt) in_ptr.valid = 0; }
+                    if ((d & WPAD_BUTTON_A) && !in_ptr.valid && car_sel < car_n) {
+                        kstream_t it = car_items[car_sel];
+                        d &= ~(WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_A);
+                        open_channel(&it, it.slug); continue;
+                    }
+                    d &= ~(WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_A);
+                } else if (hrow == 1) {
                     if (hcsel >= nc) hcsel = nc - 1;
                     if (d & WPAD_BUTTON_LEFT)  hcsel = hcsel > 0 ? hcsel - 1 : 0;
                     if (d & WPAD_BUTTON_RIGHT) hcsel = hcsel < nc - 1 ? hcsel + 1 : hcsel;
                     if ((d & WPAD_BUTTON_DOWN) && ncards) { hrow = 0; ensure_visible(); }
+                    if ((d & WPAD_BUTTON_UP) && ncar) hrow = 2;
                     if (d & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) { scroll_t = hrow ? 0 : scroll_t; if (in_ptr.virt) in_ptr.valid = 0; }
                     if ((d & WPAD_BUTTON_A) && !in_ptr.valid && hrow == 1) { open_category(&home_cats[hcsel]); continue; }
                     d &= ~(WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_A);
-                } else if ((d & WPAD_BUTTON_UP) && (sel < COLS || !ncards)) {
-                    hrow = 1; scroll_t = 0; if (in_ptr.virt) in_ptr.valid = 0;
+                } else if ((d & WPAD_BUTTON_UP) && (sel < COLS || !ncards) && (nc || ncar)) {
+                    hrow = nc ? 1 : 2; scroll_t = 0; if (in_ptr.virt) in_ptr.valid = 0;
                     d &= ~WPAD_BUTTON_UP;
                 }
             }

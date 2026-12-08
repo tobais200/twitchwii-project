@@ -199,7 +199,7 @@ static int cats_h(void) { return 28 + cat_cw() * 4 / 3 + 48; }
 static int home_extra(void) {
     if (screen != SCR_HOME) return 0;
     if (cur_game[0]) return CAT_HDR_H + 34;
-    return HERO_H + (nhome_cats ? cats_h() : 0) + LIVE_HDR_H;
+    return CAR_H + (nhome_cats ? cats_h() : 0) + LIVE_HDR_H;
 }
 static int card_pos(int i, int *x, int *y) {
     if (i >= nflt) { *x = MX; *y = GRID_Y + ((nflt + COLS - 1) / COLS) * (CH + CGAP_Y) - scroll; return *y + MORE_H >= VIEW_Y && *y < CONTENT_B; }
@@ -241,7 +241,7 @@ static int draw_more(int x, int y, int focus) {
     return ui_click(x, y, w, MORE_H);
 }
 
-enum { HA_NONE = 0, HA_OPEN, HA_MORE, HA_LANG, HA_REFRESH, HA_CAT, HA_BACKCAT, HA_OPENCAT, HA_ALLCATS, HA_WATCHNOW };
+enum { HA_NONE = 0, HA_OPEN, HA_OPENCAR, HA_MORE, HA_LANG, HA_REFRESH, HA_CAT, HA_BACKCAT, HA_OPENCAT, HA_ALLCATS, HA_WATCHNOW };
 static int h_act = HA_NONE, h_arg = 0;
 
 static int grid_content(void) {
@@ -395,6 +395,105 @@ static void draw_live_header(int top) {
     }
     if (ui_button(MX + MW - 28, cy - 1, 28, 24, NULL, IC_NEXT, BS_NORMAL, 0)) h_act = HA_REFRESH;
 }
+/* ---------------------------------------------------------------- carrusel destacado (v1.5, como la portada de twitch.tv)
+ * Tarjeta central grande = miniatura fija 16:9 + panel blanco (avatar, nombre violeta, juego, espectadores,
+ * idioma); a los costados asoman, mas chicas y oscuras, la anterior y la siguiente; flechas izquierda/derecha.
+ * Cruceta: Izq/Der cambian de destacado, Abajo baja a las categorias/directos, A abre el canal. */
+
+static int car_cx, car_cy, car_cw, car_ch, car_iw;          /* tarjeta central (ultimo dibujo) */
+static int car_sx[2], car_sy, car_sw, car_sh;               /* laterales: 0 = izquierda, 1 = derecha */
+static int car_ax[2], car_ay;                              /* flechas */
+static int car_hover_arrow = 0;                            /* -1 / +1 si el puntero esta sobre una flecha */
+static int car_wrap(int i) { return car_n > 0 ? (i % car_n + car_n) % car_n : 0; }
+static void car_move(int dir) { if (car_n > 1) car_sel = car_wrap(car_sel + dir); }
+static const char *car_lang_name(const char *code) {
+    int i;
+    for (i = 0; i < k_nlangs; i++) if (!strcasecmp(k_langs[i], code)) return k_lang_name(i);
+    return code;
+}
+/* chevron "<" o ">" */
+static void car_chevron(int cx, int cy, int dir, int s, u32 c) {
+    gfx_line(cx + dir * s / 2, cy - s, cx - dir * s / 2, cy, 3, c);
+    gfx_line(cx - dir * s / 2, cy, cx + dir * s / 2, cy + s, 3, c);
+}
+static void car_side(const kstream_t *s, int x, int y, int w, int h) {
+    const kimg_t *im = thumb_get(s->thumb);
+    if (im) gfx_blit_scaled_round(im->px, im->w, im->h, x, y, w, h, 4);
+    else { gfx_rrect(x, y, w, h, 4, gfx_mix(s->color, C_BG, 80), 255); }
+    gfx_rect_a(x, y, w, h, 0x000000, 150);
+}
+static void draw_carousel(int top) {
+    int ws = gfx_widescreen();
+    int h = ws ? 172 : 150, iw = h * 16 / 9, pw = ws ? 176 : 150, cw = iw + pw;
+    int cx = (SCR_W - cw) / 2, cy = top + 10;
+    int sh = h * 78 / 100, sw = sh * 16 / 9, peek = ws ? 118 : 66;
+    car_hover_arrow = 0;
+    if (top + CAR_H < VIEW_Y - 8 || top >= CONTENT_B) return;
+    if (!car_n) {
+        gfx_text(&font_bold, MX, top + 60, live_loaded ? (live_err[0] ? T("No se pudo cargar la lista") : T("No hay directos para este filtro")) : T("Cargando..."), C_DIM);
+        return;
+    }
+    if (car_sel >= car_n) car_sel = 0;
+    const kstream_t *s = &car_items[car_sel];
+    car_cx = cx; car_cy = cy; car_cw = cw; car_ch = h; car_iw = iw;
+    car_sy = cy + (h - sh) / 2; car_sw = sw; car_sh = sh;
+    car_sx[0] = cx - peek; car_sx[1] = cx + cw + peek - sw;
+    /* laterales (atras) */
+    if (car_n > 1) {
+        int l = car_wrap(car_sel - 1), r = car_wrap(car_sel + 1);
+        car_side(&car_items[l], car_sx[0], car_sy, sw, sh);
+        if (r != l) car_side(&car_items[r], car_sx[1], car_sy, sw, sh);
+        if (ui_click(car_sx[0], car_sy, peek, sh)) car_move(-1);
+        if (ui_click(cx + cw, car_sy, peek, sh)) car_move(1);
+    }
+    /* tarjeta central: sombra, miniatura, panel blanco */
+    const kimg_t *th = thumb_get(s->thumb);
+    gfx_rect(cx + iw, cy, pw, h, 0xFFFFFF);          /* panel blanco */
+    if (th) gfx_blit_scaled(th->px, th->w, th->h, cx, cy, iw, h);
+    else placeholder(s, cx, cy, iw, h, &font_big);
+    {   /* EN DIRECTO rojo, arriba a la izquierda de la miniatura */
+        int bw = gfx_text_w(&font_small, T("EN DIRECTO")) + 14;
+        gfx_rrect(cx + 10, cy + 8, bw, 20, 3, 0xEB0400, 255);
+        text_bold(&font_small, cx + 17, cy + 10, T("EN DIRECTO"), 0xFFFFFF);
+    }
+    /* panel blanco */
+    int px = cx + iw, pad = 12, av = ws ? 44 : 38;
+    avatar(s, s->avatar, px + pad, cy + 18, av, 0);
+    int tx = px + pad + av + 10, tw = px + pw - pad - tx;
+    gfx_text_fit(&font_bold, tx, cy + 20, s->name, 0x772CE8, tw);
+    gfx_text_fit(&font_bold, tx + 1, cy + 20, s->name, 0x772CE8, tw - 1);
+    gfx_text_fit(&font_small, tx, cy + 40, s->cat, 0x53535F, tw);
+    char v[24], l[48];
+    fmt_count(s->viewers, v, sizeof(v));
+    snprintf(l, sizeof(l), T("%s espectadores"), v);
+    gfx_text_fit(&font_small, tx, cy + 57, l, 0x53535F, tw);
+    if (s->lang[0]) {
+        const char *ln = car_lang_name(s->lang);
+        int lw = gfx_text_w(&font_small, ln) + 16;
+        gfx_rrect(px + pad, cy + 18 + av + 14, lw, 22, 11, 0xE6E6EA, 255);
+        gfx_text(&font_small, px + pad + 8, cy + 18 + av + 17, ln, 0x0E0E10);
+    }
+    /* foco / hover: borde violeta */
+    int foc = hrow == 2 && !in_ptr.valid;
+    int hov = ui_hover(cx, cy, cw, h);
+    if (foc || hov) gfx_rframe(cx - 3, cy - 3, cw + 6, h + 6, 8, 3, C_ACCENT, 255);
+    if (ui_click(cx, cy, cw, h)) { h_act = HA_OPENCAR; h_arg = car_sel; }
+    /* flechas */
+    if (car_n > 1) {
+        int k;
+        car_ay = cy + h / 2;
+        car_ax[0] = ws ? 16 : 12; car_ax[1] = SCR_W - car_ax[0];
+        for (k = 0; k < 2; k++) {
+            int dir = k ? 1 : -1, on = ui_hover(car_ax[k] - 16, car_ay - 22, 32, 44);
+            if (on) { car_hover_arrow = dir; gfx_circle(car_ax[k], car_ay, 15, 0x2C2C31, 255); }
+            car_chevron(car_ax[k], car_ay, dir, 9, on ? 0xFFFFFF : 0xADADB8);
+            if (ui_click(car_ax[k] - 16, car_ay - 22, 32, 44)) car_move(dir);
+        }
+    }
+    /* pedir las miniaturas de los vecinos para que el cambio sea inmediato (carga diferida) */
+    if (car_n > 1) { thumb_get(car_items[car_wrap(car_sel - 1)].thumb); thumb_get(car_items[car_wrap(car_sel + 1)].thumb); }
+}
+
 static void draw_home(void) {
     int i;
     gfx_clear(C_BG);
@@ -412,9 +511,9 @@ static void draw_home(void) {
     int top = VIEW_Y - scroll;
     if (cur_game[0]) { draw_cat_header(top); draw_live_header(top + CAT_HDR_H + 4); }
     else {
-        draw_hero(top);
-        if (nhome_cats) draw_home_cats(top + HERO_H);
-        draw_live_header(top + HERO_H + (nhome_cats ? cats_h() : 0));
+        draw_carousel(top);
+        if (nhome_cats) draw_home_cats(top + CAR_H);
+        draw_live_header(top + CAR_H + (nhome_cats ? cats_h() : 0));
     }
     for (i = 0; i < ncards; i++) {
         int x, y;

@@ -208,6 +208,7 @@ void cfg_save(void);
 int  tw_health(char *err, int esz);
 /* directos en vivo (24 por pagina). game = slug de categoria o "". after = cursor. */
 int  tw_live(const char *game, char *after, int asz, klist_t *out, int *more, char *err, int esz);
+int  tw_featured(klist_t *out, int max, int mature_ok, char *err, int esz);   /* carrusel del Inicio (featuredStreams) */
 void tw_categories_reset(void);
 int  tw_categories_page(tcatlist_t *out, int *more, char *err, int esz);
 int  tw_search_categories(const char *q, tcatlist_t *out, char *err, int esz);
