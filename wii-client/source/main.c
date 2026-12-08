@@ -374,6 +374,19 @@ static int strip_cand_ok(const tcat_t *c) {
     if (c->gambling && !k_show_mature) return 0;
     return 1;
 }
+/* la tira k no tiene categoria (no quedan): se sacan y las de abajo suben un lugar; al final queda una "sin tira" */
+static void strip_drop(int k) {
+    int j;
+    if (k < 0 || k >= NSTRIP) return;
+    klist_clear(&hstrip[k]);
+    for (j = k; j < NSTRIP - 1; j++) {
+        hstrip[j] = hstrip[j + 1]; hstrip_state[j] = hstrip_state[j + 1]; hstrip_cat[j] = hstrip_cat[j + 1];
+        hstrip_sel[j] = hstrip_sel[j + 1]; hs_sc[j] = hs_sc[j + 1]; hs_sc_t[j] = hs_sc_t[j + 1]; hstrip_retry[j] = hstrip_retry[j + 1];
+    }
+    memset(&hstrip[NSTRIP - 1], 0, sizeof(hstrip[0]));   /* su lista ya es de la fila de arriba */
+    hstrip_state[NSTRIP - 1] = 2; hstrip_cat[NSTRIP - 1] = -1; hstrip_sel[NSTRIP - 1] = hs_sc[NSTRIP - 1] = hs_sc_t[NSTRIP - 1] = 0;
+    if (hrow > HS_ROW0 + k) hrow--;
+}
 /* reintentar una tira que fallo (A sobre ella, o sola al volver a la vista despues de 10 s) */
 static void strip_retry(int k) {
     if (k < 0 || k >= NSTRIP || hstrip_state[k] != -1) return;
@@ -410,7 +423,7 @@ static void strips_tick(void) {
                     klist_clear(&hstrip[k]);
                     for (i = 0; i < keep; i++) { kstream_t *d = klist_add(&hstrip[k]); if (!d) break; *d = tmp[i]; }
                     hstrip_cat[k] = cand; hstrip_state[k] = 1; hstrip_sel[k] = hs_sc[k] = hs_sc_t[k] = 0;
-                } else if (strip_job_pin) { hstrip_state[k] = -1; hstrip_retry[k] = gettime() + secs_to_ticks(10); }   /* reintento de una tira que ya tenia categoria */
+                } else if (strip_job_pin) { hstrip_cat[k] = -1; }   /* el reintento trajo menos de STRIP_MIN: la tira toma la siguiente categoria sin usar (o desaparece) */
                 /* si no: pocos directos en este idioma, la tira sigue en 0 y toma la categoria siguiente */
             }
             home_anim = 1;
@@ -427,7 +440,7 @@ static void strips_tick(void) {
                 while (strip_next_cand < nhome_cats && !strip_cand_ok(&home_cats[strip_next_cand])) strip_next_cand++;
                 cand = strip_next_cand;
             }
-            if (cand >= nhome_cats) { hstrip_state[k] = 2; home_anim = 1; SLOG("tira %d: no quedan categorias (%d candidatas)", k, nhome_cats); }
+            if (cand >= nhome_cats) { strip_drop(k); home_anim = 1; SLOG("tira %d: no quedan categorias (%d candidatas)", k, nhome_cats); }
             else {
                 const tcat_t *c = &home_cats[cand];
                 if (c->slug[0]) snprintf(game, sizeof(game), "%s", c->slug); else snprintf(game, sizeof(game), "id:%s", c->id);
@@ -1834,14 +1847,14 @@ int main(int argc, char **argv) {
                 if (hrow == 2) {   /* carrusel destacado: Izq/Der cambian, A abre el canal, Abajo baja */
                     if (d & WPAD_BUTTON_LEFT)  car_move(-1);
                     if (d & WPAD_BUTTON_RIGHT) car_move(1);
-                    if (d & WPAD_BUTTON_DOWN) hrow = nc ? 1 : (ns ? HS_ROW0 : 2);
+                    if (d & WPAD_BUTTON_DOWN) hrow = nc ? 1 : ((ns && (hstrip_state[0] == 1 || hstrip_state[0] == -1)) ? HS_ROW0 : 2);
                     if (mv) { scroll_t = 0; if (hrow >= HS_ROW0) strip_ensure_visible(hrow - HS_ROW0); if (in_ptr.virt) in_ptr.valid = 0; }
                     if ((d & WPAD_BUTTON_A) && !in_ptr.valid && car_sel < car_n) { kstream_t it = car_items[car_sel]; open_channel(&it, it.slug); continue; }
                 } else if (hrow == 1) {
                     if (hcsel >= nc) hcsel = nc - 1;
                     if (d & WPAD_BUTTON_LEFT)  hcsel = hcsel > 0 ? hcsel - 1 : 0;
                     if (d & WPAD_BUTTON_RIGHT) hcsel = hcsel < nc - 1 ? hcsel + 1 : hcsel;
-                    if ((d & WPAD_BUTTON_DOWN) && ns) hrow = HS_ROW0;
+                    if ((d & WPAD_BUTTON_DOWN) && ns && (hstrip_state[0] == 1 || hstrip_state[0] == -1)) hrow = HS_ROW0;
                     if ((d & WPAD_BUTTON_UP) && ncar) hrow = 2;
                     if (mv) { scroll_t = hrow == 1 || hrow == 2 ? 0 : scroll_t; if (hrow >= HS_ROW0) strip_ensure_visible(hrow - HS_ROW0); if (in_ptr.virt) in_ptr.valid = 0; }
                     if ((d & WPAD_BUTTON_A) && !in_ptr.valid && hrow == 1) { open_category(&home_cats[hcsel]); continue; }
@@ -1850,7 +1863,7 @@ int main(int argc, char **argv) {
                     if (hstrip_sel[k] >= items) hstrip_sel[k] = items - 1;
                     if (d & WPAD_BUTTON_LEFT)  hstrip_sel[k] = hstrip_sel[k] > 0 ? hstrip_sel[k] - 1 : 0;
                     if (d & WPAD_BUTTON_RIGHT) hstrip_sel[k] = hstrip_sel[k] < items - 1 ? hstrip_sel[k] + 1 : hstrip_sel[k];
-                    if ((d & WPAD_BUTTON_DOWN) && k + 1 < ns) hrow++;
+                    if ((d & WPAD_BUTTON_DOWN) && k + 1 < ns && (hstrip_state[k + 1] == 1 || hstrip_state[k + 1] == -1)) hrow++;   /* no entrar en tiras que todavia buscan categoria */
                     if (d & WPAD_BUTTON_UP) hrow = k > 0 ? hrow - 1 : (nc ? 1 : (ncar ? 2 : hrow));
                     if (mv) {
                         if (hrow >= HS_ROW0) strip_ensure_visible(hrow - HS_ROW0); else scroll_t = 0;

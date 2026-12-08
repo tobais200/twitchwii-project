@@ -569,7 +569,7 @@ static void draw_strips(int top) {
         int st = hstrip_state[k];
         const klist_t *L = &hstrip[k];
         int n = st > 0 ? L->n : 0, items = n + 1;
-        if (st == 1 && hstrip_cat[k] >= 0 && hstrip_cat[k] < nhome_cats) {
+        if ((st == 1 || st == -1) && hstrip_cat[k] >= 0 && hstrip_cat[k] < nhome_cats) {   /* titulo (tambien en una tira que fallo) */
             const char *cn = home_cats[hstrip_cat[k]].name;
             int tw = gfx_text_w(&font_bold, cn) + 1, hv = pin && ui_hover(MX, y - 2, tw + 90, 22);
             text_bold(&font_bold, MX, y, cn, hv ? C_ACCENT_HI : 0xFFFFFF);
@@ -581,7 +581,13 @@ static void draw_strips(int top) {
         if (st != 1) {
             int i;
             for (i = 0; i < 6; i++) gfx_rrect(MX + i * (cw + HS_GAP) - hs_sc[k], y, cw, ch, 8, C_PANEL, 255);
-            gfx_text_c(&font_small, SCR_W / 2, y + ch / 2 - 6, st < 0 ? T("No se pudo cargar la lista") : T("Cargando..."), C_DIM);
+            if (st < 0) {   /* fallo: se puede enfocar; A o un clic la reintentan */
+                int rw = SCR_W - 2 * MX, hov = pin && in_ptr.valid && ui_hover(MX, y, rw, ch);
+                if (hov) hrow = r;
+                if ((hrow == r && !in_ptr.valid) || hov) gfx_rframe(MX - 3, y - 3, rw + 6, ch + 6, 10, 3, C_ACCENT, 255);
+                gfx_text_c(&font_small, SCR_W / 2, y + ch / 2 - 6, T("Error al cargar \xc2\xb7 A para reintentar"), (hrow == r || hov) ? 0xFFFFFF : C_DIM);
+                if (pin && ui_click(MX, y, rw, ch)) strip_retry(k);
+            } else gfx_text_c(&font_small, SCR_W / 2, y + ch / 2 - 6, T("Cargando..."), C_DIM);
             continue;
         }
         {   /* la tarjeta elegida siempre entera a la vista */
@@ -617,8 +623,9 @@ static void draw_strips(int top) {
         strip_edge(&hs_sc_t[k], y, ch, items * (cw + HS_GAP) + 16, view);
     }
     /* pedir la siguiente tira sin pedir: la primera pendiente que quede por encima de la ultima a la vista */
-    if (strip_want < 0 && lastvis >= 0 && nhome_cats) {
-        for (k = 0; k <= lastvis; k++) if (hstrip_state[k] == 0) { strip_want = k; break; }
+    if (strip_want < 0 && ns > 0 && nhome_cats) {
+        int lim = lastvis + 1 < ns ? lastvis + 1 : ns - 1;   /* tambien la de abajo de la vista, asi Abajo encuentra la tira lista */
+        for (k = 0; k <= lim; k++) if (hstrip_state[k] == 0) { strip_want = k; break; }
     }
 }
 
