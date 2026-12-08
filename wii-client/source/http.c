@@ -42,8 +42,10 @@ static size_t sh_write_cb(char *ptr, size_t size, size_t nmemb, void *ud) {
     return size * nmemb;
 }
 
+lwp_t sh_bg_thread = LWP_THREAD_NULL;   /* stripload.c: hilo de las tiras del Inicio */
 static int sh_progress_cb(void *c, curl_off_t a, curl_off_t b, curl_off_t d, curl_off_t e) {
     (void)c; (void)a; (void)b; (void)d; (void)e;
+    if (sh_bg_thread != LWP_THREAD_NULL && LWP_GetSelf() == sh_bg_thread) return 0;   /* en segundo plano: sin botones ni dibujo */
     ui_busy_tick();
     return (in_poll() & WPAD_BUTTON_HOME) ? 1 : 0;
 }

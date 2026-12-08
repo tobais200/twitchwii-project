@@ -367,7 +367,7 @@ static void draw_cat_header(int top) {
     if (ui_button(tx, y + 78, bw, 28, T("Explorar"), IC_BACK, BS_NORMAL, 0)) h_act = HA_BACKCAT;
 }
 /* interfaz nueva: fila de categorias del Inicio tambien con la cruceta (Arriba desde la primera fila de directos) */
-static int hrow = 0, hcsel = 0;
+static int hcsel = 0;   /* hrow: main.c (tiras) */
 static int home_cat_n(void) { int m = cat_row_n(); return (cur_game[0] || !nhome_cats) ? 0 : (m < nhome_cats ? m : nhome_cats); }
 static void draw_home_cats(int top) {
     int i, maxn = cat_row_n(), cw = cat_cw(), step = MW / maxn, y = top;
@@ -510,6 +510,8 @@ static void strip_ensure_visible(int k) {
     int top = strip_top(k) - 6, bot = strip_top(k) + HS_PITCH - 2;
     if (top < scroll_t) scroll_t = top;
     if (bot > scroll_t + VIEW_H) scroll_t = bot - VIEW_H;
+    /* sin una franja del carrusel bajo la barra de arriba: o se ve entero o nada (si la tira entra igual) */
+    if (scroll_t > 0 && scroll_t < CAR_H && bot <= CAR_H + VIEW_H) scroll_t = CAR_H;
     if (scroll_t < 0) scroll_t = 0;
 }
 /* flechitas de borde de una fila + el puntero en el borde la desplaza */
@@ -575,6 +577,7 @@ static void draw_strips(int top) {
             if (pin && ui_click(MX, y - 2, tw + 90, 22)) { h_act = HA_STRIPALL; h_arg = k; }
         } else gfx_rrect(MX, y + 2, 150, 14, 5, C_PANEL, 255);
         y += 28;
+        if (st == -1 && y + 28 >= VIEW_Y && y < CONTENT_B && gettime() >= hstrip_retry[k]) strip_retry(k);   /* fallo: reintentar sola al estar a la vista */
         if (st != 1) {
             int i;
             for (i = 0; i < 6; i++) gfx_rrect(MX + i * (cw + HS_GAP) - hs_sc[k], y, cw, ch, 8, C_PANEL, 255);
@@ -588,6 +591,7 @@ static void draw_strips(int top) {
             if (fx + cw > hs_sc_t[k] + view - 16) hs_sc_t[k] = fx + cw - view + 16;
             if (hs_sc_t[k] < 0) hs_sc_t[k] = 0;
             hs_sc[k] += (hs_sc_t[k] - hs_sc[k]) / 3; if (abs(hs_sc_t[k] - hs_sc[k]) < 3) hs_sc[k] = hs_sc_t[k];
+            if (hs_sc[k] != hs_sc_t[k]) home_anim = 1;
         }
         {
             int i;
@@ -620,6 +624,7 @@ static void draw_strips(int top) {
 
 static void draw_home(void) {
     int i;
+    home_anim = 0;
     gfx_clear(C_BG);
     grid_y_extra = home_extra();
     int sm = strips_mode();
@@ -664,7 +669,11 @@ static void draw_home(void) {
         static int settle = 0, last_key = -1;
         int key = scroll_t, hk, moving = scroll != scroll_t;
         for (hk = 0; hk < NSTRIP; hk++) { key = key * 31 + hs_sc_t[hk]; if (hs_sc[hk] != hs_sc_t[hk]) moving = 1; }   /* tambien al desplazar una tira de 10 */
-        if (moving) settle = 0;
+        if (moving) {   /* desplazandose rapido por las tiras: tope de ~3 MB de miniaturas fuera de vista, sin esperar a que se asiente */
+            static int tc = 0;
+            settle = 0;
+            if (++tc >= 15) { tc = 0; thumbs_trim(3072 * 1024); }
+        }
         else if (++settle == 12 && last_key != key) {
             last_key = key;
 #ifdef HOME_DEMO

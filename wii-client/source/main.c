@@ -344,16 +344,24 @@ static void load_home_cats(void) {
 #define STRIP_MIN 6     /* menos de 6 en el idioma elegido: la tira toma la categoria siguiente */
 #define STRIP_ASK 20    /* se piden 20 para llenar 10 despues del filtro +18/apuestas */
 #define HS_ROW0 10      /* hrow >= HS_ROW0: tira (hrow - HS_ROW0) */
+static int hrow = 0;   /* foco del Inicio: 0 lista, 1 portadas, 2 carrusel, HS_ROW0 + k tira k */
 static klist_t hstrip[NSTRIP];
 static int hstrip_state[NSTRIP];   /* 0 sin pedir, 1 lista, -1 error de red, 2 sin tira (no quedan categorias) */
-static int hstrip_cat[NSTRIP];     /* indice en home_cats */
+static int hstrip_cat[NSTRIP];     /* indice en home_cats (tambien la categoria a reintentar tras un error) */
 static int hstrip_sel[NSTRIP], hs_sc[NSTRIP], hs_sc_t[NSTRIP];
+static u64 hstrip_retry[NSTRIP];   /* error: no reintentar sola antes de esto */
 static int strip_next_cand = 0, strip_want = -1;
+static int strip_epoch = 0, strip_job_k = -1, strip_job_cand = -1, strip_job_pin = 0;
+static int home_anim = 0;          /* algo del Inicio se desliza o cambio: redibujar */
 static int strips_mode(void) { return screen == SCR_HOME && !cur_game[0]; }
 static void strips_reset(void) {
     int k;
-    for (k = 0; k < NSTRIP; k++) { klist_clear(&hstrip[k]); hstrip_state[k] = 0; hstrip_cat[k] = -1; hstrip_sel[k] = hs_sc[k] = hs_sc_t[k] = 0; }
+    for (k = 0; k < NSTRIP; k++) { klist_clear(&hstrip[k]); hstrip_state[k] = 0; hstrip_cat[k] = -1; hstrip_sel[k] = hs_sc[k] = hs_sc_t[k] = 0; hstrip_retry[k] = 0; }
     strip_next_cand = 0; strip_want = -1;
+    strip_epoch++; strip_job_k = -1;   /* un pedido en curso se descarta al llegar */
+    /* el Inicio vuelve arriba (Actualizar / Idioma): el foco tambien */
+    hrow = car_n ? 2 : (nhome_cats ? 1 : 0);
+    scroll_t = 0;
 }
 static int home_nstrips(void) {
     int k;
@@ -366,50 +374,68 @@ static int strip_cand_ok(const tcat_t *c) {
     if (c->gambling && !k_show_mature) return 0;
     return 1;
 }
-/* pide la tira k: prueba categorias candidatas en orden hasta encontrar una con al menos STRIP_MIN directos (maximo 4 pedidos por llamada) */
-static void load_strip(int k) {
-    static klist_t tmp;
-    char err[220] = "", after[200], game[64];
-    int more, r, tries = 0;
-    ui_backdrop_suspend(1);
-    sui_busy("TwitchWii", T("Cargando directos de la categor\xc3\xad" "a..."));
-    for (;;) {
-        const tcat_t *c;
-        while (strip_next_cand < nhome_cats && !strip_cand_ok(&home_cats[strip_next_cand])) strip_next_cand++;
-        if (strip_next_cand >= nhome_cats) { hstrip_state[k] = 2; LOG("tira %d: no quedan categorias (%d candidatas)", k, nhome_cats); break; }
-        if (tries++ >= 4) break;     /* sigue en la proxima vuelta (la pantalla responde entre pedidos) */
-        c = &home_cats[strip_next_cand];
-        if (c->slug[0]) snprintf(game, sizeof(game), "%s", c->slug); else snprintf(game, sizeof(game), "id:%s", c->id);
-        klist_clear(&tmp); after[0] = 0; more = 0;
-        BUSY(r = tw_live_n(game, STRIP_ASK, after, sizeof(after), &tmp, &more, err, sizeof(err)));
-        if (r < 0) {
-            klist_clear(&hstrip[k]); hstrip_cat[k] = strip_next_cand++; hstrip_state[k] = -1;
-            LOG("tira %d %s: error %s", k, c->name, err);
-            break;
-        }
-        {   /* sin los ocultos por el filtro, ordenados por espectadores (mayor primero) */
-            int i, j, o = 0;
-            for (i = 0; i < tmp.n; i++) {
-                if (hidden_by_filter(&tmp.v[i]) || !tmp.v[i].slug[0]) continue;
-                if (o != i) tmp.v[o] = tmp.v[i];
-                o++;
+/* reintentar una tira que fallo (A sobre ella, o sola al volver a la vista despues de 10 s) */
+static void strip_retry(int k) {
+    if (k < 0 || k >= NSTRIP || hstrip_state[k] != -1) return;
+    hstrip_state[k] = 0;
+    home_anim = 1;
+}
+/* cada vuelta del bucle (sin esperar): recoge el pedido terminado y lanza el siguiente.
+ * Cada tira prueba categorias candidatas en orden hasta una con al menos STRIP_MIN directos en el idioma elegido. */
+#ifdef HOME_DEMO
+#define SLOG(...) dlog(__VA_ARGS__)   /* capturas de prueba: al log.txt de la SD */
+#else
+#define SLOG(...) LOG(__VA_ARGS__)
+#endif
+static void strips_tick(void) {
+    int tag, res;
+    const klist_t *L; const char *err;
+    if (sl_result(&tag, &L, &res, &err)) {
+        int k = strip_job_k, cand = strip_job_cand;
+        if (tag == strip_epoch && k >= 0 && k < NSTRIP && hstrip_state[k] == 0 && cand >= 0 && cand < nhome_cats) {
+            const tcat_t *c = &home_cats[cand];
+            if (res < 0) {
+                hstrip_cat[k] = cand; hstrip_state[k] = -1; hstrip_retry[k] = gettime() + secs_to_ticks(10);
+                if (!strip_job_pin) strip_next_cand = cand + 1;
+                SLOG("tira %d %s: error %s", k, c->name, err);
+            } else {
+                static kstream_t tmp[STRIP_ASK];
+                int i, j, o = 0;
+                for (i = 0; i < L->n && o < STRIP_ASK; i++) if (!hidden_by_filter(&L->v[i]) && L->v[i].slug[0]) tmp[o++] = L->v[i];   /* sin los ocultos por el filtro */
+                for (i = 1; i < o; i++) for (j = i; j > 0 && tmp[j].viewers > tmp[j - 1].viewers; j--) { kstream_t t = tmp[j]; tmp[j] = tmp[j - 1]; tmp[j - 1] = t; }   /* mas vistos primero */
+                SLOG("tira %d %s (cand %d): %d directos (idioma %s)", k, c->name, cand, o, k_langs[k_lang]);
+                if (!strip_job_pin) strip_next_cand = cand + 1;
+                if (o >= STRIP_MIN) {
+                    int keep = o < STRIP_N ? o : STRIP_N;
+                    klist_clear(&hstrip[k]);
+                    for (i = 0; i < keep; i++) { kstream_t *d = klist_add(&hstrip[k]); if (!d) break; *d = tmp[i]; }
+                    hstrip_cat[k] = cand; hstrip_state[k] = 1; hstrip_sel[k] = hs_sc[k] = hs_sc_t[k] = 0;
+                } else if (strip_job_pin) { hstrip_state[k] = -1; hstrip_retry[k] = gettime() + secs_to_ticks(10); }   /* reintento de una tira que ya tenia categoria */
+                /* si no: pocos directos en este idioma, la tira sigue en 0 y toma la categoria siguiente */
             }
-            tmp.n = o;
-            for (i = 1; i < tmp.n; i++) for (j = i; j > 0 && tmp.v[j].viewers > tmp.v[j - 1].viewers; j--) { kstream_t t = tmp.v[j]; tmp.v[j] = tmp.v[j - 1]; tmp.v[j - 1] = t; }
+            home_anim = 1;
         }
-        LOG("tira %d %s (cand %d): %d directos (idioma %s)", k, c->name, strip_next_cand, tmp.n, k_langs[k_lang]);
-        if (tmp.n >= STRIP_MIN) {
-            int i, keep = tmp.n < STRIP_N ? tmp.n : STRIP_N;
-            klist_clear(&hstrip[k]);
-            for (i = 0; i < keep; i++) { kstream_t *d = klist_add(&hstrip[k]); if (!d) break; *d = tmp.v[i]; }
-            hstrip_cat[k] = strip_next_cand++; hstrip_state[k] = 1; hstrip_sel[k] = hs_sc[k] = hs_sc_t[k] = 0;
-            break;
-        }
-        strip_next_cand++;           /* pocos directos en este idioma: la tira toma la categoria siguiente */
+        sl_release();
+        strip_job_k = -1;
     }
-    klist_clear(&tmp);
-    sui_busy_end();
-    ui_backdrop_suspend(0);
+    if (!sl_busy() && strip_want >= 0 && strips_mode()) {
+        int k = strip_want, cand, pin = 0;
+        char game[64];
+        if (k < home_nstrips() && hstrip_state[k] == 0) {
+            if (hstrip_cat[k] >= 0) { cand = hstrip_cat[k]; pin = 1; }   /* reintento tras un error: la misma categoria */
+            else {
+                while (strip_next_cand < nhome_cats && !strip_cand_ok(&home_cats[strip_next_cand])) strip_next_cand++;
+                cand = strip_next_cand;
+            }
+            if (cand >= nhome_cats) { hstrip_state[k] = 2; home_anim = 1; SLOG("tira %d: no quedan categorias (%d candidatas)", k, nhome_cats); }
+            else {
+                const tcat_t *c = &home_cats[cand];
+                if (c->slug[0]) snprintf(game, sizeof(game), "%s", c->slug); else snprintf(game, sizeof(game), "id:%s", c->id);
+                if (sl_start(game, STRIP_ASK, strip_epoch) > 0) { strip_job_k = k; strip_job_cand = cand; strip_job_pin = pin; }
+            }
+        }
+    }
+    strip_want = -1;   /* el dibujo lo vuelve a pedir si sigue haciendo falta */
 }
 
 static void load_browse(void) {
@@ -464,6 +490,7 @@ static void do_cat_search(void) {
 }
 
 static void open_category(const tcat_t *c) {
+    if (hrow >= HS_ROW0) hrow = 0;   /* grilla de la categoria: foco en la primera tarjeta */
     if (c->slug[0]) snprintf(cur_game, sizeof(cur_game), "%s", c->slug);
     else if (c->id[0]) snprintf(cur_game, sizeof(cur_game), "id:%s", c->id);
     else return;
@@ -1751,10 +1778,11 @@ int main(int argc, char **argv) {
             continue;
         }
 
+        strips_tick();   /* tiras del Inicio: pedido en segundo plano */
         u64 now = gettime();
         int moved = abs(in_ptr.x - last_px) + abs(in_ptr.y - last_py) >= 2 || in_ptr.valid != last_pv;
         int ms = ticks_to_millisecs(now - last_full);
-        int dirty = d || moved || scroll != scroll_t || bscroll != bscroll_t || fscroll != fscroll_t || (screen == SCR_SEARCH && s_vy != s_vy_t) || screen != last_screen || ms >= 250;
+        int dirty = d || moved || (screen == SCR_HOME && home_anim) || scroll != scroll_t || bscroll != bscroll_t || fscroll != fscroll_t || (screen == SCR_SEARCH && s_vy != s_vy_t) || screen != last_screen || ms >= 250;
         if (!dirty) { VIDEO_WaitVSync(); continue; }
         thumbs_frame();
         if (screen == SCR_HOME) { ui_set_backdrop(draw_home); draw_home(); }
@@ -1784,7 +1812,6 @@ int main(int argc, char **argv) {
         if (screen == SCR_HOME) {
             int sm = strips_mode();
             int ncards = sm ? 0 : nflt + (live_more ? 1 : 0);
-            if (sm && strip_want >= 0) { int sk = strip_want; strip_want = -1; if (sk < home_nstrips() && hstrip_state[sk] == 0) load_strip(sk); continue; }
             switch (h_act) {
             case HA_STRIP: { int k = h_arg / 100, i = h_arg % 100; if (k < NSTRIP && i < hstrip[k].n) { kstream_t it = hstrip[k].v[i]; hstrip_sel[k] = i; hrow = HS_ROW0 + k; open_channel(&it, it.slug); } continue; }
             case HA_STRIPALL: { int k = h_arg; if (k >= 0 && k < NSTRIP && hstrip_cat[k] >= 0 && hstrip_cat[k] < nhome_cats) open_category(&home_cats[hstrip_cat[k]]); continue; }
@@ -1801,7 +1828,8 @@ int main(int argc, char **argv) {
             }
             if (sm) {   /* v1.6: carrusel (2), portadas (1) y tiras por categoria (HS_ROW0 + k) */
                 int nc = home_cat_n(), ncar = car_n > 0 ? car_n : 0, ns = home_nstrips();
-                if (hrow == 0 || (hrow >= HS_ROW0 && hrow - HS_ROW0 >= ns && ns) || (hrow >= HS_ROW0 && !ns) || (hrow == 1 && !nc) || (hrow == 2 && !ncar)) hrow = ncar ? 2 : (nc ? 1 : (ns ? HS_ROW0 : 0));
+                if (hrow >= HS_ROW0 && hrow - HS_ROW0 >= ns && ns) hrow = HS_ROW0 + ns - 1;   /* la tira de abajo no existia: quedarse en la ultima */
+                if (hrow == 0 || (hrow >= HS_ROW0 && !ns) || (hrow == 1 && !nc) || (hrow == 2 && !ncar)) hrow = ncar ? 2 : (nc ? 1 : (ns ? HS_ROW0 : 0));
                 int mv = d & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN);
                 if (hrow == 2) {   /* carrusel destacado: Izq/Der cambian, A abre el canal, Abajo baja */
                     if (d & WPAD_BUTTON_LEFT)  car_move(-1);
@@ -1831,6 +1859,7 @@ int main(int argc, char **argv) {
                     if ((d & WPAD_BUTTON_A) && !in_ptr.valid && hrow == HS_ROW0 + k) {
                         if (hstrip_state[k] > 0 && hstrip_sel[k] < hstrip[k].n) { kstream_t it = hstrip[k].v[hstrip_sel[k]]; open_channel(&it, it.slug); continue; }
                         if (hstrip_state[k] > 0 && hstrip_cat[k] >= 0 && hstrip_cat[k] < nhome_cats) { open_category(&home_cats[hstrip_cat[k]]); continue; }
+                        if (hstrip_state[k] == -1) strip_retry(k);
                     }
                 }
                 d &= ~(WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_A);

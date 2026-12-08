@@ -210,6 +210,11 @@ int  tw_health(char *err, int esz);
 int  tw_live(const char *game, char *after, int asz, klist_t *out, int *more, char *err, int esz);
 /* igual que tw_live pero pide solo "first" (1..24) directos: las tiras del Inicio piden 12 */
 int  tw_live_n(const char *game, int first, char *after, int asz, klist_t *out, int *more, char *err, int esz);
+/* stripload.c: un pedido tw_live_n en segundo plano (tiras del Inicio) */
+int  sl_start(const char *game, int first, int tag);
+int  sl_busy(void);
+int  sl_result(int *tag, const klist_t **out, int *res, const char **err);
+void sl_release(void);
 int  tw_featured(klist_t *out, int max, int mature_ok, char *err, int esz);   /* carrusel del Inicio (featuredStreams) */
 void tw_categories_reset(void);
 int  tw_categories_page(tcatlist_t *out, int *more, char *err, int esz);

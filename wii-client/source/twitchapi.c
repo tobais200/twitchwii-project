@@ -311,7 +311,7 @@ static void parse_gql_stream(const char *n, kstream_t *s) {
 
 /* ------------------------------------------------------------------ lista en vivo */
 int tw_live_n(const char *game, int first, char *after, int asz, klist_t *out, int *more, char *err, int esz) {
-    static char url[600], body[1600];
+    char url[600], body[1600];   /* en la pila: tambien la llama el hilo de las tiras (stripload.c) */
     if (first < 1) first = 1;
     if (first > 24) first = 24;
     sh_resp_t r;
