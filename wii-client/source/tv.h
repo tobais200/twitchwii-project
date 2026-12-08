@@ -208,6 +208,8 @@ void cfg_save(void);
 int  tw_health(char *err, int esz);
 /* directos en vivo (24 por pagina). game = slug de categoria o "". after = cursor. */
 int  tw_live(const char *game, char *after, int asz, klist_t *out, int *more, char *err, int esz);
+/* igual que tw_live pero pide solo "first" (1..24) directos: las tiras del Inicio piden 12 */
+int  tw_live_n(const char *game, int first, char *after, int asz, klist_t *out, int *more, char *err, int esz);
 int  tw_featured(klist_t *out, int max, int mature_ok, char *err, int esz);   /* carrusel del Inicio (featuredStreams) */
 void tw_categories_reset(void);
 int  tw_categories_page(tcatlist_t *out, int *more, char *err, int esz);
@@ -278,6 +280,7 @@ const kimg_t *thumb_get(const char *path); /* NULL si todavia no esta; la pide *
 void thumbs_flush(void);                  /* cambia el servidor: vaciar */
 int  thumbs_pending(void);
 void thumbs_frame(void);
+void thumbs_trim(unsigned keep_bytes);   /* suelta miniaturas fuera de vista y cancela descargas pendientes de tarjetas que ya no se ven */
 unsigned thumbs_ready_gen(void);
 
 /* ---- reproductor (tvplayer.c) ---- */

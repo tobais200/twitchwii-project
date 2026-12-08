@@ -310,8 +310,10 @@ static void parse_gql_stream(const char *n, kstream_t *s) {
 #define GQL_STREAM_FIELDS "title viewersCount createdAt previewImageURL(width:224,height:126) freeformTags{name} game{displayName slug} broadcaster{login displayName profileImageURL(width:70) broadcastSettings{isMature language}}"
 
 /* ------------------------------------------------------------------ lista en vivo */
-int tw_live(const char *game, char *after, int asz, klist_t *out, int *more, char *err, int esz) {
+int tw_live_n(const char *game, int first, char *after, int asz, klist_t *out, int *more, char *err, int esz) {
     static char url[600], body[1600];
+    if (first < 1) first = 1;
+    if (first > 24) first = 24;
     sh_resp_t r;
     const char *d, *arr, *e;
     int n = 0;
@@ -319,7 +321,7 @@ int tw_live(const char *game, char *after, int asz, klist_t *out, int *more, cha
     k_notice[0] = 0;
     if (k_server[0]) {
         char *ea = sh_urlencode(after), *eg = sh_urlencode(game ? game : "");
-        snprintf(url, sizeof(url), "%s/wii/live?limit=24&lang=%s&tw=224&th=126%s%s%s%s", k_server, k_langs[k_lang],
+        snprintf(url, sizeof(url), "%s/wii/live?limit=%d&lang=%s&tw=224&th=126%s%s%s%s", k_server, first, k_langs[k_lang],
                  after[0] ? "&after=" : "", ea, (game && game[0]) ? "&game=" : "", eg);
         free(ea); free(eg);
         if (!kget(url, &r, err, esz)) { sh_resp_free(&r); return -1; }
@@ -348,18 +350,18 @@ int tw_live(const char *game, char *after, int asz, klist_t *out, int *more, cha
             if (byid)
                 snprintf(body, sizeof(body),
                     "{\"query\":\"query($i:ID!,$n:Int,$a:Cursor,$l:[String!]){game(id:$i){streams(first:$n,after:$a,options:{languages:$l})"
-                    "{edges{cursor node{" GQL_STREAM_FIELDS "}} pageInfo{hasNextPage}}}}\",\"variables\":{\"i\":\"%s\",\"n\":24,\"a\":%s,\"l\":%s}}",
-                    gs, ca, lg);
+                    "{edges{cursor node{" GQL_STREAM_FIELDS "}} pageInfo{hasNextPage}}}}\",\"variables\":{\"i\":\"%s\",\"n\":%d,\"a\":%s,\"l\":%s}}",
+                    gs, first, ca, lg);
             else
                 snprintf(body, sizeof(body),
                     "{\"query\":\"query($s:String!,$n:Int,$a:Cursor,$l:[String!]){game(slug:$s){streams(first:$n,after:$a,options:{languages:$l})"
-                    "{edges{cursor node{" GQL_STREAM_FIELDS "}} pageInfo{hasNextPage}}}}\",\"variables\":{\"s\":\"%s\",\"n\":24,\"a\":%s,\"l\":%s}}",
-                    gs, ca, lg);
+                    "{edges{cursor node{" GQL_STREAM_FIELDS "}} pageInfo{hasNextPage}}}}\",\"variables\":{\"s\":\"%s\",\"n\":%d,\"a\":%s,\"l\":%s}}",
+                    gs, first, ca, lg);
         } else {
             if (k_lang != 1) { snprintf(lg, sizeof(lg), "[\"%s\"]", k_langs[k_lang]); int i; for (i = 2; lg[i] && lg[i] != '"'; i++) lg[i] = toupper((unsigned char)lg[i]); }
             snprintf(body, sizeof(body),
                 "{\"query\":\"query($n:Int,$a:Cursor,$l:[Language!]){streams(first:$n,after:$a,options:{languages:$l,sort:VIEWER_COUNT})"
-                "{edges{cursor node{" GQL_STREAM_FIELDS "}} pageInfo{hasNextPage}}}\",\"variables\":{\"n\":24,\"a\":%s,\"l\":%s}}", ca, lg);
+                "{edges{cursor node{" GQL_STREAM_FIELDS "}} pageInfo{hasNextPage}}}\",\"variables\":{\"n\":%d,\"a\":%s,\"l\":%s}}", first, ca, lg);
         }
         d = gql(body, &r, err, esz);
         if (!d) { sh_resp_free(&r); return -1; }
@@ -381,6 +383,10 @@ int tw_live(const char *game, char *after, int asz, klist_t *out, int *more, cha
     *more = after[0] != 0 && n > 0;
     sh_resp_free(&r);
     return n;
+}
+
+int tw_live(const char *game, char *after, int asz, klist_t *out, int *more, char *err, int esz) {
+    return tw_live_n(game, 24, after, asz, out, more, err, esz);
 }
 
 /* ------------------------------------------------------------------ destacados (carrusel del Inicio)

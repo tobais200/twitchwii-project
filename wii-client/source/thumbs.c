@@ -691,3 +691,21 @@ int thumbs_pending(void) {
     LWP_MutexUnlock(mtx);
     return n;
 }
+
+/* interfaz nueva: soltar miniaturas que ya no estan a la vista (no usadas en los ultimos
+ * cuadros) mientras la memoria de imagenes pase de keep_bytes, y cancelar descargas pendientes
+ * de tarjetas que se scrollearon fuera de la pantalla. Los emotes y lo visible no se tocan. */
+void thumbs_trim(unsigned keep_bytes) {
+    u32 nm = now_ms();
+    LWP_MutexLock(mtx);
+    for (int i = 0; i < NSLOT; i++)
+        if (slots[i].state == S_WANT && !slots[i].emote && tick - slots[i].used > 3) { drop_img(&slots[i]); slots[i].state = S_FREE; }
+    while (img_bytes > keep_bytes) {
+        int v = -1;
+        for (int i = 0; i < NSLOT; i++) if (slots[i].state == S_READY && slots[i].img.px && !slots[i].emote && tick - slots[i].used > 3 &&
+                                            !(slots[i].anim && nm - slots[i].anim_used < 3000) && (v < 0 || slots[i].used < slots[v].used)) v = i;
+        if (v < 0) break;
+        drop_img(&slots[v]); drop_anim(&slots[v]); slots[v].state = S_FREE;
+    }
+    LWP_MutexUnlock(mtx);
+}

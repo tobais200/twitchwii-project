@@ -196,9 +196,18 @@ static int topbar(void) {
 static int cat_row_n(void) { int n = MW / 99; return n < 4 ? 4 : n; }
 static int cat_cw(void) { return MW / cat_row_n() - 12; }
 static int cats_h(void) { return 28 + cat_cw() * 4 / 3 + 48; }
+/* tiras de directos por categoria (v1.6): medidas como en KickWii (tarjeta 16:9 de 150 px, titulo arriba, nombre abajo) */
+#define HS_CW (gfx_widescreen() ? 150 : 136)
+#define HS_CH (HS_CW * 9 / 16)
+#define HS_GAP 12
+#define HS_HDR_H 40
+#define HS_PITCH 140
+static int strips_off(void) { return CAR_H + (nhome_cats ? cats_h() : 0) + HS_HDR_H; }
+static int strip_top(int k) { return strips_off() + k * HS_PITCH; }
 static int home_extra(void) {
     if (screen != SCR_HOME) return 0;
     if (cur_game[0]) return CAT_HDR_H + 34;
+    return strips_off() + home_nstrips() * HS_PITCH;
     return CAR_H + (nhome_cats ? cats_h() : 0) + LIVE_HDR_H;
 }
 static int card_pos(int i, int *x, int *y) {
@@ -241,10 +250,11 @@ static int draw_more(int x, int y, int focus) {
     return ui_click(x, y, w, MORE_H);
 }
 
-enum { HA_NONE = 0, HA_OPEN, HA_OPENCAR, HA_MORE, HA_LANG, HA_REFRESH, HA_CAT, HA_BACKCAT, HA_OPENCAT, HA_ALLCATS, HA_WATCHNOW };
+enum { HA_NONE = 0, HA_OPEN, HA_OPENCAR, HA_MORE, HA_LANG, HA_REFRESH, HA_CAT, HA_BACKCAT, HA_OPENCAT, HA_ALLCATS, HA_WATCHNOW, HA_STRIP, HA_STRIPALL };
 static int h_act = HA_NONE, h_arg = 0;
 
 static int grid_content(void) {
+    if (strips_mode()) return home_extra() + 6;
     int rows = (nflt + COLS - 1) / COLS;
     return grid_y_extra + rows * (CH + CGAP_Y) + (live_more ? MORE_H + 6 : 0);
 }
@@ -494,11 +504,126 @@ static void draw_carousel(int top) {
     if (car_n > 1) { thumb_get(car_items[car_wrap(car_sel - 1)].thumb); thumb_get(car_items[car_wrap(car_sel + 1)].thumb); }
 }
 
+/* ---------------------------------------------------------------- tiras por categoria (Inicio, v1.6) */
+/* el scroll vertical deja entera la tira k */
+static void strip_ensure_visible(int k) {
+    int top = strip_top(k) - 6, bot = strip_top(k) + HS_PITCH - 2;
+    if (top < scroll_t) scroll_t = top;
+    if (bot > scroll_t + VIEW_H) scroll_t = bot - VIEW_H;
+    if (scroll_t < 0) scroll_t = 0;
+}
+/* flechitas de borde de una fila + el puntero en el borde la desplaza */
+static void strip_edge(int *t, int y, int h, int content, int view) {
+    int max = content - view, ptr = in_ptr.valid;
+    if (max < 0) max = 0;
+    if (*t > max) *t = max;
+    if (max > 0 && *t < max) { gfx_rrect(SCR_W - 30, y + h / 2 - 15, 24, 30, 6, C_PANEL2, 235); gfx_icon(IC_PLAY, SCR_W - 17, y + h / 2, 12, C_ACCENT); }
+    if (*t > 0) { gfx_rrect(6, y + h / 2 - 15, 24, 30, 6, C_PANEL2, 235); gfx_icon(IC_BACK, 18, y + h / 2, 12, C_ACCENT); }
+    if (!ptr) return;
+    if (ui_hover(SCR_W - 28, y, 28, h) && *t < max) { *t += 10; if (*t > max) *t = max; }
+    if (ui_hover(0, y, 26, h) && *t > 0) { *t -= 10; if (*t < 0) *t = 0; }
+}
+/* tarjeta 16:9 de un directo: miniatura, espectadores abajo a la izquierda, nombre del canal debajo */
+static int strip_card(const kstream_t *s, int x, int y, int w, int h, int foc) {
+    int hov = in_ptr.valid && ui_hover(x, y, w, h + 20);
+    const kimg_t *im = thumb_get(s->thumb);
+    if (im) gfx_blit_scaled_round(im->px, im->w, im->h, x, y, w, h, 8);
+    else {   /* sin miniatura todavia: degradado con las iniciales */
+        gfx_vgrad(x, y, w, h, gfx_mix(s->color, C_BG, 60), gfx_mix(s->color, C_BG, 210));
+        gfx_text_c(&font_bold, x + w / 2, y + h / 2 - font_bold.line_h / 2 - 6, s->shortn, 0xFFFFFF);
+    }
+    {   /* punto rojo + espectadores */
+        char v[24]; fmt_count(s->viewers, v, sizeof(v));
+        int tw = gfx_text_w(&font_small, v), pw = tw + 22;
+        gfx_rrect(x + 6, y + h - 24, pw, 18, 3, 0x000000, 175);
+        gfx_circle(x + 15, y + h - 15, 3, C_LIVE, 255);
+        gfx_text(&font_small, x + 23, y + h - 23, v, 0xFFFFFF);
+    }
+    if (s->mature) { gfx_rrect(x + w - 34, y + 6, 28, 17, 4, 0x000000, 190); gfx_text(&font_small, x + w - 29, y + 7, "+18", 0xFFFFFF); }
+    if (foc || hov) gfx_rframe(x - 3, y - 3, w + 6, h + 6, 10, 3, C_ACCENT, 255);
+    gfx_text_fit(&font_small, x, y + h + 4, s->name, (foc || hov) ? 0xFFFFFF : C_DIM, w);
+    return hov;
+}
+/* cabecera sobre las tiras: titulo + SOLO el filtro de idioma (el filtro vale para todas las tiras; sin chips de categoria ni boton de actualizar) */
+static void draw_strips_header(int top) {
+    if (top + HS_HDR_H < VIEW_Y - 8 || top >= CONTENT_B) return;
+    text_bold(&font_bold, MX, top + 4, T("Canales en vivo"), 0xFFFFFF);
+    char lab[40]; snprintf(lab, sizeof(lab), T("Idioma: %s"), k_lang_name(k_lang));
+    int lw = gfx_text_w(&font_small, lab) + 18, cx = MX + MW - lw;
+    chip(cx, top + 2, lab, 0, 0);
+    if (ui_click(cx, top + 2, lw, 22)) h_act = HA_LANG;
+}
+static void draw_strips(int top) {
+    int k, ns = home_nstrips(), cw = HS_CW, ch = HS_CH, view = SCR_W - MX;
+    int pin = !in_ptr.valid || (in_ptr.y >= VIEW_Y && in_ptr.y < CONTENT_B);
+    int lastvis = -1;
+    if (!nhome_cats) return;
+    draw_strips_header(top - HS_HDR_H);
+    for (k = 0; k < ns; k++) {
+        int y = top + k * HS_PITCH, r = HS_ROW0 + k;
+        if (y > CONTENT_B) break;
+        lastvis = k;
+        if (y + HS_PITCH < VIEW_Y - 8) continue;
+        int st = hstrip_state[k];
+        const klist_t *L = &hstrip[k];
+        int n = st > 0 ? L->n : 0, items = n + 1;
+        if (st == 1 && hstrip_cat[k] >= 0 && hstrip_cat[k] < nhome_cats) {
+            const char *cn = home_cats[hstrip_cat[k]].name;
+            int tw = gfx_text_w(&font_bold, cn) + 1, hv = pin && ui_hover(MX, y - 2, tw + 90, 22);
+            text_bold(&font_bold, MX, y, cn, hv ? C_ACCENT_HI : 0xFFFFFF);
+            gfx_text(&font_small, MX + tw + 10, y + 3, T("Ver todas"), hv ? C_ACCENT_HI : C_DIM);
+            if (pin && ui_click(MX, y - 2, tw + 90, 22)) { h_act = HA_STRIPALL; h_arg = k; }
+        } else gfx_rrect(MX, y + 2, 150, 14, 5, C_PANEL, 255);
+        y += 28;
+        if (st != 1) {
+            int i;
+            for (i = 0; i < 6; i++) gfx_rrect(MX + i * (cw + HS_GAP) - hs_sc[k], y, cw, ch, 8, C_PANEL, 255);
+            gfx_text_c(&font_small, SCR_W / 2, y + ch / 2 - 6, st < 0 ? T("No se pudo cargar la lista") : T("Cargando..."), C_DIM);
+            continue;
+        }
+        {   /* la tarjeta elegida siempre entera a la vista */
+            int fx = hstrip_sel[k] * (cw + HS_GAP);
+            if (hstrip_sel[k] >= items) hstrip_sel[k] = items - 1;
+            if (fx < hs_sc_t[k]) hs_sc_t[k] = fx;
+            if (fx + cw > hs_sc_t[k] + view - 16) hs_sc_t[k] = fx + cw - view + 16;
+            if (hs_sc_t[k] < 0) hs_sc_t[k] = 0;
+            hs_sc[k] += (hs_sc_t[k] - hs_sc[k]) / 3; if (abs(hs_sc_t[k] - hs_sc[k]) < 3) hs_sc[k] = hs_sc_t[k];
+        }
+        {
+            int i;
+            for (i = 0; i < items; i++) {
+                int x = MX + i * (cw + HS_GAP) - hs_sc[k];
+                if (x + cw < 0 || x > SCR_W) continue;
+                int foc = hrow == r && i == hstrip_sel[k] && !in_ptr.valid;
+                if (i < n) {
+                    int hov = strip_card(&L->v[i], x, y, cw, ch, foc);
+                    if (hov && pin) { hstrip_sel[k] = i; hrow = r; }
+                    if (pin && ui_click(x, y, cw, ch + 20)) { h_act = HA_STRIP; h_arg = k * 100 + i; }
+                } else {   /* ultima: abrir la categoria */
+                    int hov = pin && in_ptr.valid && ui_hover(x, y, cw, ch);
+                    gfx_rrect(x, y, cw, ch, 8, (hov || foc) ? C_PANEL2 : C_PANEL, 255);
+                    gfx_icon(IC_PLAY, x + cw / 2, y + ch / 2 - 12, 16, C_ACCENT);
+                    gfx_text_c(&font_small, x + cw / 2, y + ch / 2 + 4, T("Ver todas"), C_TEXT);
+                    if (foc || hov) gfx_rframe(x - 3, y - 3, cw + 6, ch + 6, 10, 3, C_ACCENT, 255);
+                    if (hov) { hstrip_sel[k] = i; hrow = r; }
+                    if (pin && ui_click(x, y, cw, ch)) { h_act = HA_STRIPALL; h_arg = k; }
+                }
+            }
+        }
+        strip_edge(&hs_sc_t[k], y, ch, items * (cw + HS_GAP) + 16, view);
+    }
+    /* pedir la siguiente tira sin pedir: la primera pendiente que quede por encima de la ultima a la vista */
+    if (strip_want < 0 && lastvis >= 0 && nhome_cats) {
+        for (k = 0; k <= lastvis; k++) if (hstrip_state[k] == 0) { strip_want = k; break; }
+    }
+}
+
 static void draw_home(void) {
     int i;
     gfx_clear(C_BG);
     grid_y_extra = home_extra();
-    int ncards = nflt + (live_more ? 1 : 0);
+    int sm = strips_mode();
+    int ncards = sm ? 0 : nflt + (live_more ? 1 : 0);
     int content = grid_content();
     int maxs = content > VIEW_H - 8 ? content - VIEW_H + 8 : 0;
     if (scroll_t > maxs) scroll_t = maxs;
@@ -513,7 +638,7 @@ static void draw_home(void) {
     else {
         draw_carousel(top);
         if (nhome_cats) draw_home_cats(top + CAR_H);
-        draw_live_header(top + CAR_H + (nhome_cats ? cats_h() : 0));
+        draw_strips(top + strips_off());
     }
     for (i = 0; i < ncards; i++) {
         int x, y;
@@ -523,7 +648,7 @@ static void draw_home(void) {
         if (i < nflt) { const kstream_t *card = filtered_stream(i); if (card && draw_card(card, x, y, foc)) { h_act = HA_OPEN; h_arg = i; } }
         else if (draw_more(x, y, foc)) h_act = HA_MORE;
     }
-    if (!nflt && live_loaded) {
+    if (!sm && !nflt && live_loaded) {
         int yy = GRID_Y - scroll + 20;
         if (live_err[0]) {
             char **ln; int n = ui_wrap(&font_small, live_err, MW - 40, &ln), k;
@@ -535,6 +660,11 @@ static void draw_home(void) {
     }
     gfx_noclip();
     UI.down = save;
+    if (sm) {   /* memoria: al asentarse el scroll vertical se sueltan las miniaturas de las filas que quedaron fuera de vista */
+        static int settle = 0, last_t = -1;
+        if (scroll != scroll_t) settle = 0;
+        else if (++settle == 12 && last_t != scroll_t) { last_t = scroll_t; thumbs_trim(0); }
+    }
     if (maxs > 0) {
         if (ui_hover(MX, CONTENT_B - 18, MW, 18) && scroll_t < maxs) scroll_t += 6;
         if (ui_hover(MX, VIEW_Y, MW, 12) && scroll_t > 0) scroll_t -= 6;
