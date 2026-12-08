@@ -1,5 +1,17 @@
 # TwitchWii
-Unofficial Twitch client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams and recent VODs, play a channel's most popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Twitch-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on twitch.tv from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD, up to v1.3) or a Homebrew Channel app. Since v1.4 it has a new 16:9 interface and runs on Wii, vWii (Wii U) and Wii mini (IOS58); see below.
+Unofficial Twitch client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams and recent VODs, play a channel's most popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Twitch-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on twitch.tv from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD) or a Homebrew Channel app. Since v1.4 it has a new 16:9 interface and runs on Wii, vWii (Wii U) and Wii mini (IOS58); see below.
+
+## What's new in v1.5
+
+A featured carousel on Home, a visible pointer in the player and a WAD that saves to the Wii's internal memory. The Homebrew Channel app lives in `apps/TwitchWii/`; the WAD (Title ID `TTVW`) replaces the v1.4 channel.
+
+- **Featured carousel on Home, like twitch.tv.** At the very top of Home there is now a carousel built from the same featured streams as twitch.tv's front page: a big center card with the stream's still image and a red **EN DIRECTO / LIVE** pill, and a white side panel with the streamer's avatar, name (in Twitch purple), game, viewer count and a language chip. The neighbouring cards peek out behind it, with arrows on both sides. Move with the D-Pad (Left/Right rotate, A opens the channel) or click the side cards and arrows with the Wii Remote pointer. The Wii shows the stream's still image, not moving video. It replaces the old "Watch now" featured channel, which showed nearly the same thing. Works in 16:9 and 4:3.
+- **Pointer visible in the player.** The Wii Remote pointer was not drawn over the video, chat and control band in the player (the buttons reacted to hover, but no cursor was shown). It is now drawn on top in Twitch purple, and it hides after a few seconds without movement.
+- **WAD saves to the Wii's internal memory (NAND).** With no SD card and no USB drive (Wii mini), the channel keeps its settings and session in the Wii's internal memory, so the only USB port can be used for the network adapter.
+- Local favorites are saved to SD or USB with the same code as KickWii (with a Twitch account connected, the Twitch account's follows are used instead).
+- Version 1.5 in `meta.xml` and on screen. The Homebrew Channel icon is new.
+
+> The WAD still shows the v1.4 picture in the Wii Menu; only the app inside is v1.5. The Wii Remote pointer on the carousel was tested in Dolphin only, not on a real console.
 
 ## What's new in v1.4
 
