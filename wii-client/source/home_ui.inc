@@ -413,8 +413,8 @@ static const char *car_lang_name(const char *code) {
 }
 /* chevron "<" o ">" */
 static void car_chevron(int cx, int cy, int dir, int s, u32 c) {
-    gfx_line(cx + dir * s / 2, cy - s, cx - dir * s / 2, cy, 3, c);
-    gfx_line(cx - dir * s / 2, cy, cx + dir * s / 2, cy + s, 3, c);
+    gfx_line(cx - dir * s / 2, cy - s, cx + dir * s / 2, cy, 3, c);
+    gfx_line(cx + dir * s / 2, cy, cx - dir * s / 2, cy + s, 3, c);
 }
 static void car_side(const kstream_t *s, int x, int y, int w, int h) {
     const kimg_t *im = thumb_get(s->thumb);
