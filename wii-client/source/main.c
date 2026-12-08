@@ -941,6 +941,7 @@ static int watch_frame(int input) {
             }
             draw_info_panel(vh);
             draw_chat_panel();
+            if (in_ptr.valid) ui_draw_cursor();   /* puntero del reproductor (el de siempre, violeta Twitch) */
             gfx_ui_cache_rows(0, SCR_H);
             fs_chat_gen = g; fs_last_osd = now;
         }
@@ -952,6 +953,7 @@ static int watch_frame(int input) {
         if (has) { fs_last_pic = pic; fs_last_pts = pic->pts; }
         memset(rowsrc, 1, sizeof(rowsrc));
         gfx_composite(has ? pic : NULL, 0, 0, vw, vh, rowsrc);
+        if (in_ptr.valid) gfx_overlay_canvas_rect(in_ptr.x - 1, in_ptr.y - 1, 22, 32);
         return 1;
     }
     int vw = SCR_W, vh = wide ? SCR_H : 360, vy = (SCR_H - vh) / 2;
@@ -975,8 +977,10 @@ static int watch_frame(int input) {
             else draw_wait_pill(SCR_W / 2, 240);
         }
         draw_osd();
+        if (in_ptr.valid) ui_draw_cursor();
         gfx_ui_cache_rows(0, SCR_H);
         gfx_composite(NULL, 0, 0, 0, 0, NULL);
+        if (in_ptr.valid) gfx_overlay_canvas_rect(in_ptr.x - 1, in_ptr.y - 1, 22, 32);
         fs_osd_was = -1;
         return 1;
     }
@@ -984,6 +988,11 @@ static int watch_frame(int input) {
     if (osd && (osd != fs_osd_was || input || ticks_to_millisecs(now - fs_last_osd) >= 250)) {
         gfx_rect(0, 0, SCR_W, OSD_TOP, 0); gfx_rect(0, OSD_BOT, SCR_W, SCR_H - OSD_BOT, 0);
         draw_osd();
+        if (osd && in_ptr.valid) {   /* tambien las filas del puntero si esta sobre el video del medio */
+            gfx_rect(0, OSD_TOP, SCR_W, OSD_BOT - OSD_TOP, 0);   /* sin restos de la posicion anterior del puntero */
+            ui_draw_cursor();
+            if (in_ptr.y + 32 > OSD_TOP && in_ptr.y - 1 < OSD_BOT) gfx_ui_cache_rows(in_ptr.y - 1, in_ptr.y + 32);
+        }
         gfx_ui_cache_rows(0, OSD_TOP);
         gfx_ui_cache_rows(OSD_BOT, SCR_H);
         fs_last_osd = now; osd_dirty = 1;
@@ -996,6 +1005,7 @@ static int watch_frame(int input) {
     memset(rowsrc, 0, sizeof(rowsrc));
     if (osd) { memset(rowsrc, 2, OSD_TOP); memset(rowsrc + OSD_BOT, 2, SCR_H - OSD_BOT); }   /* v1.2: 2 tambien en 4:3 (con 1 la barra quedaba en negro) */
     gfx_composite(pic, 0, vy, vw, vh, rowsrc);
+    if (osd && in_ptr.valid) gfx_overlay_canvas_rect(in_ptr.x - 1, in_ptr.y - 1, 22, 32);
     return 1;
 }
 
