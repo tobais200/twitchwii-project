@@ -335,13 +335,14 @@ static void load_home_cats(void) {
 /* ---------------------------------------------------------------- Inicio: tiras de directos por categoria (v1.6)
  * Como el Inicio de KickWii: debajo del carrusel y de las portadas, hasta NSTRIP tiras horizontales, cada una de una categoria
  * distinta (las mas vistas de Twitch, en ese orden; se saltean las +18/apuestas si el filtro esta activo) con el nombre de la
- * categoria de titulo y EXACTAMENTE STRIP_N directos, ordenados por espectadores. Cada tira se pide sola (directo a gql.twitch.tv,
- * 12 directos) recien cuando su lugar entra en pantalla; una categoria que no tiene STRIP_N directos en el idioma elegido
- * se saltea y la tira toma la siguiente categoria. Las miniaturas se piden al dibujar cada tarjeta visible (cache LRU de
+ * categoria de titulo y los STRIP_N (10) directos mas vistos, ordenados por espectadores. Cada tira se pide sola (directo a gql.twitch.tv,
+ * 20 directos) recien cuando su lugar entra en pantalla; con 6 a 9 directos en el idioma elegido la tira muestra los que hay;
+ * una categoria con menos de STRIP_MIN (6) se saltea y la tira toma la siguiente categoria. Las miniaturas se piden al dibujar cada tarjeta visible (cache LRU de
  * thumbs.c) y se sueltan las de las filas que quedan fuera de vista. */
 #define NSTRIP 10
-#define STRIP_N 6
-#define STRIP_ASK 12
+#define STRIP_N 10      /* hasta 10 directos por tira */
+#define STRIP_MIN 6     /* menos de 6 en el idioma elegido: la tira toma la categoria siguiente */
+#define STRIP_ASK 20    /* se piden 20 para llenar 10 despues del filtro +18/apuestas */
 #define HS_ROW0 10      /* hrow >= HS_ROW0: tira (hrow - HS_ROW0) */
 static klist_t hstrip[NSTRIP];
 static int hstrip_state[NSTRIP];   /* 0 sin pedir, 1 lista, -1 error de red, 2 sin tira (no quedan categorias) */
@@ -365,7 +366,7 @@ static int strip_cand_ok(const tcat_t *c) {
     if (c->gambling && !k_show_mature) return 0;
     return 1;
 }
-/* pide la tira k: prueba categorias candidatas en orden hasta encontrar una con STRIP_N directos (maximo 4 pedidos por llamada) */
+/* pide la tira k: prueba categorias candidatas en orden hasta encontrar una con al menos STRIP_MIN directos (maximo 4 pedidos por llamada) */
 static void load_strip(int k) {
     static klist_t tmp;
     char err[220] = "", after[200], game[64];
@@ -397,10 +398,10 @@ static void load_strip(int k) {
             for (i = 1; i < tmp.n; i++) for (j = i; j > 0 && tmp.v[j].viewers > tmp.v[j - 1].viewers; j--) { kstream_t t = tmp.v[j]; tmp.v[j] = tmp.v[j - 1]; tmp.v[j - 1] = t; }
         }
         LOG("tira %d %s (cand %d): %d directos (idioma %s)", k, c->name, strip_next_cand, tmp.n, k_langs[k_lang]);
-        if (tmp.n >= STRIP_N) {
-            int i;
+        if (tmp.n >= STRIP_MIN) {
+            int i, keep = tmp.n < STRIP_N ? tmp.n : STRIP_N;
             klist_clear(&hstrip[k]);
-            for (i = 0; i < STRIP_N; i++) { kstream_t *d = klist_add(&hstrip[k]); if (!d) break; *d = tmp.v[i]; }
+            for (i = 0; i < keep; i++) { kstream_t *d = klist_add(&hstrip[k]); if (!d) break; *d = tmp.v[i]; }
             hstrip_cat[k] = strip_next_cand++; hstrip_state[k] = 1; hstrip_sel[k] = hs_sc[k] = hs_sc_t[k] = 0;
             break;
         }

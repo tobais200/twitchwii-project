@@ -661,9 +661,20 @@ static void draw_home(void) {
     gfx_noclip();
     UI.down = save;
     if (sm) {   /* memoria: al asentarse el scroll vertical se sueltan las miniaturas de las filas que quedaron fuera de vista */
-        static int settle = 0, last_t = -1;
-        if (scroll != scroll_t) settle = 0;
-        else if (++settle == 12 && last_t != scroll_t) { last_t = scroll_t; thumbs_trim(0); }
+        static int settle = 0, last_key = -1;
+        int key = scroll_t, hk, moving = scroll != scroll_t;
+        for (hk = 0; hk < NSTRIP; hk++) { key = key * 31 + hs_sc_t[hk]; if (hs_sc[hk] != hs_sc_t[hk]) moving = 1; }   /* tambien al desplazar una tira de 10 */
+        if (moving) settle = 0;
+        else if (++settle == 12 && last_key != key) {
+            last_key = key;
+#ifdef HOME_DEMO
+            { char m0[300]; thumbs_mem(m0, sizeof m0); dlog("inicio: antes de soltar miniaturas: %s", m0); }
+#endif
+            thumbs_trim(0);
+#ifdef HOME_DEMO
+            { char m1[300]; thumbs_mem(m1, sizeof m1); dlog("inicio: miniaturas fuera de vista liberadas: %s", m1); }
+#endif
+        }
     }
     if (maxs > 0) {
         if (ui_hover(MX, CONTENT_B - 18, MW, 18) && scroll_t < maxs) scroll_t += 6;
