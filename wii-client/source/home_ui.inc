@@ -139,7 +139,7 @@ static void avatar_gray(const kstream_t *s, int x, int y, int d) {
 }
 
 /* ---------------------------------------------------------------- barra de pestanas */
-enum { TB_NONE = 0, TB_HOME, TB_BROWSE, TB_SEARCH, TB_SETTINGS, TB_ACCOUNT, TB_FOLLOW };
+enum { TB_NONE = 0, TB_HOME, TB_BROWSE, TB_SEARCH, TB_SETTINGS, TB_ACCOUNT, TB_FOLLOW, TB_LIVE };
 static int tab_pad = 28;   /* r6: se achica si las pestanas traducidas no entran (fr/it/nl/pt/de) */
 static int tab_w(const char *t) { return gfx_text_w(&font_bold, t) + tab_pad; }
 static int tab_pill(int x, const char *t, int on) {
@@ -171,16 +171,17 @@ static int topbar(void) {
     /* pestanas centradas. r6: si no entran entre el logo y el boton de cuenta (antes se forzaba tx >= lx+12 y la
      * ultima quedaba debajo de "Connexion" en fr) se achica el relleno y la separacion, y como ultimo recurso
      * el boton de cuenta queda solo con el icono. */
-    const char *tl[4] = { T("Inicio"), T("Explorar"), T("Seguidos"), T("Buscar") };
-    int on[4] = { screen == SCR_HOME && !cur_game[0], screen == SCR_BROWSE || (screen == SCR_HOME && cur_game[0]), screen == SCR_FOLLOW, screen == SCR_SEARCH };
-    static const int ta[4] = { TB_HOME, TB_BROWSE, TB_FOLLOW, TB_SEARCH };
-    static const int pads[4] = { 28, 22, 18, 14 }, gaps[4] = { 6, 4, 3, 2 };
+    enum { NTAB = 5 };
+    const char *tl[NTAB] = { T("Inicio"), T("Explorar"), T("En vivo"), T("Seguidos"), T("Buscar") };
+    int on[NTAB] = { screen == SCR_HOME && !cur_game[0] && !live_tab, screen == SCR_BROWSE || (screen == SCR_HOME && cur_game[0]), screen == SCR_HOME && !cur_game[0] && live_tab, screen == SCR_FOLLOW, screen == SCR_SEARCH };
+    static const int ta[NTAB] = { TB_HOME, TB_BROWSE, TB_LIVE, TB_FOLLOW, TB_SEARCH };
+    static const int pads[10] = { 28, 22, 18, 14, 28, 22, 18, 14, 10, 6 }, gaps[10] = { 6, 4, 3, 2, 6, 4, 3, 2, 2, 1 };   /* 5 pestanas: pasos 8-9 solo para frances en 4:3 */
     int total = 0, gap = 6, tx, step, fit = 0;
-    for (step = 0; step < 8 && !fit; step++) {
-        if (step == 4) { if (acc_icon) break; acc_icon = 1; aw = 34; }   /* solo icono y se vuelve a probar con relleno normal */
-        tab_pad = pads[step % 4]; gap = gaps[step % 4];
+    for (step = 0; step < 10 && !fit; step++) {
+        if (step == 4) { if (acc_icon) { step = 7; continue; } acc_icon = 1; aw = 34; }   /* solo icono y se vuelve a probar con relleno normal */
+        tab_pad = pads[step]; gap = gaps[step];
         ax = gx - 10 - aw;
-        for (total = 0, i = 0; i < 4; i++) total += tab_w(tl[i]) + (i ? gap : 0);
+        for (total = 0, i = 0; i < NTAB; i++) total += tab_w(tl[i]) + (i ? gap : 0);
         fit = total <= (ax - 12) - (lx + 12);
     }
     ax = gx - 10 - aw;
@@ -188,7 +189,7 @@ static int topbar(void) {
     tx = SCR_W / 2 - total / 2;
     if (tx + total > ax - 12) tx = ax - 12 - total;
     if (tx < lx + 12) tx = lx + 12;
-    for (i = 0; i < 4; i++) { if (tab_pill(tx, tl[i], on[i])) act = ta[i]; tx += tab_w(tl[i]) + gap; }
+    for (i = 0; i < NTAB; i++) { if (tab_pill(tx, tl[i], on[i])) act = ta[i]; tx += tab_w(tl[i]) + gap; }
     return act;
 }
 
@@ -207,6 +208,7 @@ static int strip_top(int k) { return strips_off() + k * HS_PITCH; }
 static int home_extra(void) {
     if (screen != SCR_HOME) return 0;
     if (cur_game[0]) return CAT_HDR_H + 34;
+    if (live_tab) return LIVE_HDR_H + 4;
     return strips_off() + home_nstrips() * HS_PITCH;
     return CAR_H + (nhome_cats ? cats_h() : 0) + LIVE_HDR_H;
 }
@@ -386,7 +388,7 @@ static void draw_home_cats(int top) {
 static void draw_live_header(int top) {
     int i, cx;
     if (top + LIVE_HDR_H < VIEW_Y - 8 || top >= CONTENT_B) return;
-    text_bold(&font_bold, MX, top, cur_game[0] ? T("Canales en vivo") : T("Canales en vivo recomendados"), 0xFFFFFF);
+    text_bold(&font_bold, MX, top, (cur_game[0] || live_tab) ? T("Canales en vivo") : T("Canales en vivo recomendados"), 0xFFFFFF);
     if (cur_game[0]) return;
     int cy = top + 24;
     cx = MX;
@@ -647,6 +649,7 @@ static void draw_home(void) {
     gfx_clip(0, VIEW_Y, SCR_W, VIEW_H);
     int top = VIEW_Y - scroll;
     if (cur_game[0]) { draw_cat_header(top); draw_live_header(top + CAT_HDR_H + 4); }
+    else if (live_tab) draw_live_header(top + 6);
     else {
         draw_carousel(top);
         if (nhome_cats) draw_home_cats(top + CAR_H);
@@ -699,7 +702,7 @@ static void draw_home(void) {
     int tb = topbar();
     if (tb) h_act = 100 + tb;
     { static const int g[] = { HG_A, HG_B, HG_DPAD, HG_1, HG_2, HG_MINUS };
-      const char *l[] = { T("Seleccionar"), cur_game[0] ? T("Explorar") : T("Ajustes"), T("Moverse"), T("Buscar"), T("Actualizar"), T("Idioma") };
+      const char *l[] = { T("Seleccionar"), cur_game[0] ? T("Explorar") : (live_tab ? T("Inicio") : T("Ajustes")), T("Moverse"), T("Buscar"), T("Actualizar"), T("Idioma") };
       hint_bar(g, l, gfx_widescreen() ? 6 : 5); }
     if (k_last_mock && k_server_ok) {
         gfx_rrect(MX + 20, CONTENT_B - 30, MW - 40, 24, 6, C_WARN, 240);

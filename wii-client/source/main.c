@@ -67,6 +67,7 @@ static int chat_write_pressed,watch_social_pressed;
 
 enum { SCR_HOME = 0, SCR_BROWSE, SCR_SEARCH, SCR_CHAN, SCR_WATCH, SCR_CLIPS, SCR_FOLLOW };
 static int screen = SCR_HOME, prev_screen = SCR_HOME;
+static int live_tab = 0;   /* v1.6: pestana "En vivo" (grilla de los directos mas vistos, la de antes de las tiras); es una vista de SCR_HOME sin cur_game */
 static int fat_ok = 0, nand_ok = 0, quit = 0;
 
 static klist_t live;                 /* feed en vivo (o de una categoria) */
@@ -353,14 +354,14 @@ static u64 hstrip_retry[NSTRIP];   /* error: no reintentar sola antes de esto */
 static int strip_next_cand = 0, strip_want = -1;
 static int strip_epoch = 0, strip_job_k = -1, strip_job_cand = -1, strip_job_pin = 0;
 static int home_anim = 0;          /* algo del Inicio se desliza o cambio: redibujar */
-static int strips_mode(void) { return screen == SCR_HOME && !cur_game[0]; }
+static int strips_mode(void) { return screen == SCR_HOME && !cur_game[0] && !live_tab; }
 static void strips_reset(void) {
     int k;
     for (k = 0; k < NSTRIP; k++) { klist_clear(&hstrip[k]); hstrip_state[k] = 0; hstrip_cat[k] = -1; hstrip_sel[k] = hs_sc[k] = hs_sc_t[k] = 0; hstrip_retry[k] = 0; }
     strip_next_cand = 0; strip_want = -1;
     strip_epoch++; strip_job_k = -1;   /* un pedido en curso se descarta al llegar */
     /* el Inicio vuelve arriba (Actualizar / Idioma): el foco tambien */
-    hrow = car_n ? 2 : (nhome_cats ? 1 : 0);
+    hrow = live_tab ? 0 : (car_n ? 2 : (nhome_cats ? 1 : 0));
     scroll_t = 0;
 }
 static int home_nstrips(void) {
@@ -503,6 +504,7 @@ static void do_cat_search(void) {
 }
 
 static void open_category(const tcat_t *c) {
+    live_tab = 0;
     if (hrow >= HS_ROW0) hrow = 0;   /* grilla de la categoria: foco en la primera tarjeta */
     if (c->slug[0]) snprintf(cur_game, sizeof(cur_game), "%s", c->slug);
     else if (c->id[0]) snprintf(cur_game, sizeof(cur_game), "id:%s", c->id);
@@ -519,6 +521,7 @@ static void go_home(void) {
     int was = cur_game[0] != 0 || live_cat_stale;
     cur_game[0] = 0; live_cat_stale = 0;
     screen = SCR_HOME;
+    if (live_tab) { live_tab = 0; scroll = scroll_t = 0; hrow = 0; thumbs_trim(0); }   /* de "En vivo" a Inicio: arriba, el foco lo acomoda el Inicio */
     if (was || !live_loaded) load_live(1);
 }
 
@@ -1645,7 +1648,8 @@ int main(int argc, char **argv) {
     { char ps[24] = "", bq[48] = "";
       if (net && sh_cfg_read("buscar.txt", bq, sizeof(bq)) && bq[0]) snprintf(search_q, sizeof(search_q), "%s", bq);
       if (net && sh_cfg_read("pantalla.txt", ps, sizeof(ps))) {
-          if (!strcmp(ps, "explorar")) { screen = SCR_BROWSE; load_browse(); }
+          if (!strcmp(ps, "envivo")) { live_tab = 1; hrow = 0; }
+          else if (!strcmp(ps, "explorar")) { screen = SCR_BROWSE; load_browse(); }
           else if (!strcmp(ps, "seguidos")) { screen = SCR_FOLLOW; load_follows(); }
           else if (!strcmp(ps, "buscar") && search_q[0]) { ui_set_backdrop(draw_search); run_search_q(); }
       } }
@@ -1798,6 +1802,7 @@ int main(int argc, char **argv) {
         int dirty = d || moved || (screen == SCR_HOME && home_anim) || scroll != scroll_t || bscroll != bscroll_t || fscroll != fscroll_t || (screen == SCR_SEARCH && s_vy != s_vy_t) || screen != last_screen || ms >= 250;
         if (!dirty) { VIDEO_WaitVSync(); continue; }
         thumbs_frame();
+        if (screen == SCR_BROWSE || screen == SCR_FOLLOW) live_tab = 0;
         if (screen == SCR_HOME) { ui_set_backdrop(draw_home); draw_home(); }
         else if (screen == SCR_BROWSE) { ui_set_backdrop(draw_browse); draw_browse(); }
         else if (screen == SCR_SEARCH) { ui_set_backdrop(draw_search); draw_search(); }
@@ -1816,11 +1821,19 @@ int main(int argc, char **argv) {
         if (cl_act >= 100) tb = cl_act - 100;
         if (f_act >= 100) tb = f_act - 100;
         if (tb == TB_HOME) { go_home(); continue; }
-        if (tb == TB_BROWSE) { screen = SCR_BROWSE; if (!bloaded || !bcats.n) load_browse(); continue; }
+        if (tb == TB_LIVE) {   /* En vivo: los directos mas vistos (la grilla del Inicio de antes), con Idioma y filtros; comparte el idioma con el Inicio */
+            int was = cur_game[0] != 0 || live_cat_stale || !live_loaded;
+            if (screen == SCR_HOME && live_tab && !cur_game[0]) continue;
+            cur_game[0] = 0; live_cat_stale = 0; screen = SCR_HOME; live_tab = 1;
+            hrow = 0; sel = 0; cat_sel = 0; scroll = scroll_t = 0; thumbs_trim(0);
+            if (was) load_live(1); else rebuild_filter();
+            continue;
+        }
+        if (tb == TB_BROWSE) { live_tab = 0; screen = SCR_BROWSE; if (!bloaded || !bcats.n) load_browse(); continue; }
         if (tb == TB_SEARCH || (d & WPAD_BUTTON_1)) { do_search(); continue; }
         if (tb == TB_SETTINGS) { settings(); continue; }
         if (tb == TB_ACCOUNT) { chat_stop(); auth_screen(); thumbs_pause(0); fol_loaded = 0; if (screen == SCR_FOLLOW) load_follows(); continue; }
-        if (tb == TB_FOLLOW) { screen = SCR_FOLLOW; if (!fol_loaded) load_follows(); continue; }
+        if (tb == TB_FOLLOW) { live_tab = 0; screen = SCR_FOLLOW; if (!fol_loaded) load_follows(); continue; }
 
         if (screen == SCR_HOME) {
             int sm = strips_mode();
@@ -1878,8 +1891,9 @@ int main(int argc, char **argv) {
                 d &= ~(WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_A);
             } else
             {   /* interfaz nueva: fila de categorias (Arriba desde la primera fila; Abajo vuelve a los directos) */
-                int nc = home_cat_n();
-                int ncar = (!cur_game[0] && car_n > 0) ? car_n : 0;
+                int nc = live_tab ? 0 : home_cat_n();
+                int ncar = (!cur_game[0] && !live_tab && car_n > 0) ? car_n : 0;
+                if (live_tab && hrow) hrow = 0;
                 if (hrow == 1 && !nc) hrow = 0;
                 if (hrow == 2 && !ncar) hrow = nc ? 1 : 0;
                 if (hrow == 2) {   /* carrusel destacado: Izq/Der cambian, A abre el canal, Abajo baja */
@@ -1921,7 +1935,7 @@ int main(int argc, char **argv) {
             }
             if (d & WPAD_BUTTON_2) load_live(1);
             if (minus_go) { next_language(); load_live(1); }
-            if (d & WPAD_BUTTON_B) { if (cur_game[0]) { cur_game[0] = 0; live_cat_stale = 1; screen = SCR_BROWSE; if (!bcats.n) load_browse(); } else settings(); }
+            if (d & WPAD_BUTTON_B) { if (live_tab) { go_home(); continue; } if (cur_game[0]) { cur_game[0] = 0; live_cat_stale = 1; screen = SCR_BROWSE; if (!bcats.n) load_browse(); } else settings(); }
         } else if (screen == SCR_BROWSE) {
             int nshow = bcats.n + ((bcats_more && !cat_search_q[0]) ? 1 : 0);
             if (b_act == 1 && b_arg >= 0 && b_arg < bcats.n) { tcat_t c = bcats.v[b_arg]; open_category(&c); continue; }
