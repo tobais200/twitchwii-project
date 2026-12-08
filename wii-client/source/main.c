@@ -941,7 +941,7 @@ static int watch_frame(int input) {
             }
             draw_info_panel(vh);
             draw_chat_panel();
-            if (in_ptr.valid) ui_draw_cursor();   /* puntero del reproductor (el de siempre, violeta Twitch) */
+            if (in_ptr.valid) { gfx_noclip(); ui_draw_cursor(); }   /* puntero del reproductor (el de siempre, violeta Twitch) */
             gfx_ui_cache_rows(0, SCR_H);
             fs_chat_gen = g; fs_last_osd = now;
         }
@@ -977,7 +977,7 @@ static int watch_frame(int input) {
             else draw_wait_pill(SCR_W / 2, 240);
         }
         draw_osd();
-        if (in_ptr.valid) ui_draw_cursor();
+        if (in_ptr.valid) { gfx_noclip(); ui_draw_cursor(); }
         gfx_ui_cache_rows(0, SCR_H);
         gfx_composite(NULL, 0, 0, 0, 0, NULL);
         if (in_ptr.valid) gfx_overlay_canvas_rect(in_ptr.x - 1, in_ptr.y - 1, 22, 32);
@@ -990,7 +990,7 @@ static int watch_frame(int input) {
         draw_osd();
         if (osd && in_ptr.valid) {   /* tambien las filas del puntero si esta sobre el video del medio */
             gfx_rect(0, OSD_TOP, SCR_W, OSD_BOT - OSD_TOP, 0);   /* sin restos de la posicion anterior del puntero */
-            ui_draw_cursor();
+            gfx_noclip(); ui_draw_cursor();
             if (in_ptr.y + 32 > OSD_TOP && in_ptr.y - 1 < OSD_BOT) gfx_ui_cache_rows(in_ptr.y - 1, in_ptr.y + 32);
         }
         gfx_ui_cache_rows(0, OSD_TOP);
