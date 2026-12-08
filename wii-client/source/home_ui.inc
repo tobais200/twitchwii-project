@@ -466,12 +466,12 @@ static void draw_carousel(int top) {
     char v[24], l[48];
     fmt_count(s->viewers, v, sizeof(v));
     snprintf(l, sizeof(l), T("%s espectadores"), v);
-    gfx_text_fit(&font_small, tx, cy + 57, l, 0x53535F, tw);
+    gfx_text_fit(&font_small, px + pad, cy + 18 + av + 10, l, 0x0E0E10, pw - 2 * pad);   /* ancho completo: no se corta */
     if (s->lang[0]) {
         const char *ln = car_lang_name(s->lang);
         int lw = gfx_text_w(&font_small, ln) + 16;
-        gfx_rrect(px + pad, cy + 18 + av + 14, lw, 22, 11, 0xE6E6EA, 255);
-        gfx_text(&font_small, px + pad + 8, cy + 18 + av + 17, ln, 0x0E0E10);
+        gfx_rrect(px + pad, cy + 18 + av + 32, lw, 22, 11, 0xE6E6EA, 255);
+        gfx_text(&font_small, px + pad + 8, cy + 18 + av + 35, ln, 0x0E0E10);
     }
     /* foco / hover: borde violeta */
     int foc = hrow == 2 && !in_ptr.valid;
