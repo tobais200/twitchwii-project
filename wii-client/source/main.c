@@ -204,10 +204,13 @@ static void fmt_dur(int s, char *o, int sz) {
 }
 
 static void fp_sync(void);
+static void view_sync(void);
+static char vchip[48] = "";   /* r16: vista de la grilla de En vivo: "" = Todo (feed general) o el chip armado */
 static int hidden_by_filter(const kstream_t *s) { return !k_show_mature && (s->mature || s->gambling); }
 
 static void rebuild_filter(void) {
     int i, j;
+    view_sync();   /* r16: cada chip tiene su propia lista (y su tope); Todo vuelve a la del feed general */
     int *replacement = malloc(sizeof(int) * (live.n + 1));
     int *previous = flt; flt = replacement; free(previous);
     nflt = 0; nhidden = 0;
@@ -216,8 +219,8 @@ static void rebuild_filter(void) {
         ui_toast(T("Sin memoria para filtrar la lista. Reintentá actualizar."));
         return;
     }
-    ncats = 0;
-    if (!cur_game[0]) for (i = 0; i < live.n && ncats < 8; i++) {
+    if (!vchip[0]) ncats = 0;   /* en la vista de un chip los chips quedan los del feed general */
+    if (!cur_game[0] && !vchip[0]) for (i = 0; i < live.n && ncats < 8; i++) {
         if (hidden_by_filter(&live.v[i]) || !live.v[i].cat[0]) continue;
         for (j = 0; j < ncats; j++) if (!strcmp(cats[j], live.v[i].cat)) break;
         if (j == ncats) snprintf(cats[ncats++], sizeof(cats[0]), "%s", live.v[i].cat);
@@ -225,7 +228,7 @@ static void rebuild_filter(void) {
     if (cat_sel < 0 || cat_sel > ncats) cat_sel = 0;
     for (i = 0; i < live.n; i++) {
         if (hidden_by_filter(&live.v[i])) { nhidden++; continue; }
-        if (cat_sel && strcmp(live.v[i].cat, cats[cat_sel - 1])) continue;
+        if (cat_sel && !vchip[0] && strcmp(live.v[i].cat, cats[cat_sel - 1])) continue;
         flt[nflt++] = i;
     }
     if (sel < 0) sel = 0;
@@ -331,6 +334,44 @@ static int grid_more(void) {   /* el boton "Mostrar mas" de la grilla */
     if (live.n >= LIVE_CAP) return 0;
     return chip_paging() ? fp_more : live_more;
 }
+/* r16: la lista de la grilla (live) vive en MEM2 con lugar fijo para LIVE_CAP (antes crecia en MEM1 hasta 128 x 3 KB,
+ * con un realloc 64->128 que pedia 600 KB juntos). Al entrar a un chip, el feed general (lista + cursor live_after) se
+ * guarda en otro bloque de MEM2 y la grilla se arma de cero con los canales de ese chip: su propio conteo y su propio
+ * tope de 120. Cambiar a otro chip arma otra vista desde el feed guardado; "Todo" lo devuelve tal cual (mismo cursor,
+ * sin repetidos). Solo hay una lista de 120 en uso + una copia en MEM2; las miniaturas siguen la grilla que se ve. */
+static kstream_t *gen_v = NULL; static int gen_n = 0, live_fixed = 0;
+static void live_init(void) {
+    static int tried = 0;
+    kstream_t *b, *g;
+    if (tried) return;
+    tried = 1;
+    b = twitchwii_mem2_alloc(LIVE_CAP * sizeof(kstream_t), 32);
+    g = b ? twitchwii_mem2_alloc(LIVE_CAP * sizeof(kstream_t), 32) : NULL;
+    if (!b || !g) { dlog("grilla: sin MEM2 para la lista fija, queda en MEM1 y los chips filtran el feed general"); return; }   /* (b no se libera: MEM2 lo) */
+    if (live.n > LIVE_CAP) live.n = LIVE_CAP;
+    if (live.n) memcpy(b, live.v, live.n * sizeof(kstream_t));
+    free(live.v);
+    live.v = b; live.cap = LIVE_CAP; live_fixed = 1; gen_v = g;
+    dlog("grilla: lista fija en MEM2 (%u KB x2)", (unsigned)(LIVE_CAP * sizeof(kstream_t) / 1024));
+}
+static void live_clear(void) { if (live_fixed) live.n = 0; else klist_clear(&live); vchip[0] = 0; gen_n = 0; }
+static void view_sync(void) {
+    const char *want = (gen_v && !cur_game[0] && cat_sel > 0 && cat_sel <= ncats) ? cats[cat_sel - 1] : "";
+    int i;
+    if (!strcmp(want, vchip)) return;
+    if (!vchip[0]) { gen_n = live.n; memcpy(gen_v, live.v, gen_n * sizeof(kstream_t)); }   /* sale de Todo: se guarda el feed general */
+    if (!want[0]) {
+        memcpy(live.v, gen_v, gen_n * sizeof(kstream_t)); live.n = gen_n; vchip[0] = 0;
+        dlog("vista: Todo (feed general restaurado: %d canales, cursor %s)", live.n, live_more ? "sigue" : "fin");
+    } else {
+        live.n = 0;
+        for (i = 0; i < gen_n; i++) if (!strcmp(gen_v[i].cat, want)) live.v[live.n++] = gen_v[i];
+        snprintf(vchip, sizeof(vchip), "%s", want);
+        dlog("vista: chip '%s' (lista propia: %d canales, tope propio %d)", vchip, live.n, LIVE_CAP);
+    }
+    scroll = scroll_t = 0;
+    thumbs_trim(0);   /* las miniaturas de la vista anterior que ya no se ven */
+}
 #ifdef HOME_DEMO
 static int demo_dup_pages = -1;   /* solo pruebas: "prueba-repetidas.txt" = N -> las N paginas siguientes de "Mostrar mas" vuelven repetidas */
 #endif
@@ -341,13 +382,14 @@ static void load_live(int reset) {
     char err[220] = "";
     int more = 0;
     sui_busy("TwitchWii", reset ? (cur_game[0] ? T("Cargando directos de la categor\xc3\xad" "a...") : T("Cargando canales en vivo...")) : T("Cargando m\xc3\xa1s canales..."));
+    live_init();
     if (reset) {
         thumbs_flush();
         /* busy_draw()/curl progress can re-enter draw_home(): never leave stale
            filter indices pointing into a cleared or partially rebuilt list. */
         free(flt); flt = NULL; nflt = nhidden = ncats = 0;
         live_more = 0; cat_sel = sel = 0; scroll = scroll_t = 0;
-        klist_clear(&live); live_after[0] = 0;
+        live_clear(); live_after[0] = 0;
         if (!cur_game[0]) strips_reset();   /* Inicio: las tiras por categoria se vuelven a pedir (idioma / Actualizar) */
     } else thumbs_trim(3u << 20);   /* Mostrar mas: soltar las miniaturas de las filas que ya quedaron fuera de vista */
 #ifdef HOME_DEMO
@@ -610,7 +652,7 @@ static void go_home(void) {
     int was = cur_game[0] != 0 || live_cat_stale;
     cur_game[0] = 0; live_cat_stale = 0;
     screen = SCR_HOME;
-    if (live_tab) { live_tab = 0; scroll = scroll_t = 0; hrow = 0; thumbs_trim(0); }   /* de "En vivo" a Inicio: arriba, el foco lo acomoda el Inicio */
+    if (live_tab) { live_tab = 0; scroll = scroll_t = 0; hrow = 0; if (vchip[0]) { cat_sel = sel = 0; rebuild_filter(); } thumbs_trim(0); }   /* de "En vivo" a Inicio: arriba, el foco lo acomoda el Inicio */
     if (was || !live_loaded) load_live(1);
     else if (car_stale) {   /* Idioma / Actualizar en En vivo: el carrusel se pide recien ahora */
         ui_backdrop_suspend(1);

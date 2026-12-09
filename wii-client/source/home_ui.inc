@@ -699,17 +699,33 @@ static void draw_home(void) {
          * Las de la ventana se tocan en cada cuadro (las de al lado se precargan y no parpadean al volver); al desplazarse
          * se recorta a ~2,5 MB cada 15 cuadros y, al asentarse, se suelta todo lo que quedo fuera de la ventana. */
 #define GRID_WIN 1
+#define GRID_KEEP (2304 * 1024)   /* r16: al asentarse, las miniaturas recien vistas (vuelta rapida) hasta 2,25 MB; por debajo del tope en movimiento (2,5 MB) */
         static int gsettle = 0, glast = -1, gtc = 0;
-        int rh = CH + CGAP_Y, r0 = (scroll - grid_y_extra) / rh - GRID_WIN, r1 = (scroll + VIEW_H - grid_y_extra) / rh + GRID_WIN, j;
-        if (r0 < 0) r0 = 0;
-        for (j = r0 * COLS; j < nflt && j < (r1 + 1) * COLS; j++) {
-            const kstream_t *c = filtered_stream(j);
-            if (c) { thumb_get(c->thumb); thumb_get(c->avatar); }
+        int rh = CH + CGAP_Y, dir = scroll_t > scroll ? 1 : scroll_t < scroll ? -1 : 0, j, k, w0[2], w1[2], nw;
+        int r0 = (scroll - grid_y_extra) / rh, r1 = (scroll + VIEW_H - grid_y_extra) / rh;
+        /* r16: al desplazarse, la ventana se corre hacia donde va la grilla: las filas visibles + 1 hacia adelante
+         * (atras se sueltan) y, si el destino (scroll_t) ya esta lejos, tambien sus filas, para que al llegar (vuelta
+         * rapida) las miniaturas ya esten pedidas y no se vea la inicial de color. Quieta: visibles +-GRID_WIN, y lo de
+         * fuera se recorta a GRID_KEEP (no a 0): las filas recien pasadas siguen cargadas para volver sin la inicial. */
+        if (!dir) { w0[0] = r0 - GRID_WIN; w1[0] = r1 + GRID_WIN; nw = 1; }
+        else {
+            int t0 = (scroll_t - grid_y_extra) / rh, t1 = (scroll_t + VIEW_H - grid_y_extra) / rh;
+            if (dir > 0) { r1++; t1++; } else { r0--; t0--; }
+            if (t0 <= r1 + 1 && t1 >= r0 - 1) { w0[0] = r0 < t0 ? r0 : t0; w1[0] = r1 > t1 ? r1 : t1; nw = 1; }
+            else { w0[0] = r0; w1[0] = r1; w0[1] = t0; w1[1] = t1; nw = 2; }
         }
+        for (k = 0; k < nw; k++) {
+            if (w0[k] < 0) w0[k] = 0;
+            for (j = w0[k] * COLS; j < nflt && j < (w1[k] + 1) * COLS; j++) {
+                const kstream_t *c = filtered_stream(j);
+                if (c) { thumb_get(c->thumb); thumb_get(c->avatar); }
+            }
+        }
+        r0 = w0[0]; r1 = w1[nw - 1];
         if (scroll != scroll_t) { gsettle = 0; if (++gtc >= 15) { gtc = 0; thumbs_trim(2560 * 1024); } }
         else if (++gsettle == 12 && glast != scroll_t) {
             glast = scroll_t;
-            thumbs_trim(0);
+            thumbs_trim(GRID_KEEP);   /* r16: fuera de la ventana se sueltan las mas viejas primero; quedan las recien vistas */
 #ifdef HOME_DEMO
             { char m1[300]; thumbs_mem(m1, sizeof m1); dlog("grilla: filas %d-%d de %d, fuera de la ventana liberadas: %s", r0, r1, (nflt + COLS - 1) / COLS, m1); }
 #endif
