@@ -288,6 +288,30 @@ static void load_featured(void) {
 }
 
 static void strips_reset(void);
+/* tope de la grilla (En vivo / categoria): 5 paginas de 24. kstream_t pesa ~4,3 KB y la lista crece de a dobles
+ * (32/64/128): con 120 queda en 128 lugares (~550 KB) y las miniaturas siguen en el LRU de 128 de thumbs.c */
+#define LIVE_CAP 120
+#define LIVE_SKIP_MAX 3    /* paginas seguidas con cursor pero sin canales nuevos (todas repetidas) que se saltean solas */
+#define LH_N 256           /* tabla hash de slugs de live (direccionamiento abierto, > LIVE_CAP * 2) */
+static short live_hash[LH_N];
+static unsigned lh_key(const char *s) { unsigned h = 5381; while (*s) h = h * 33 + (unsigned char)*s++; return h & (LH_N - 1); }
+static int lh_find(const char *slug) {
+    unsigned h = lh_key(slug), k;
+    for (k = 0; k < LH_N; k++, h = (h + 1) & (LH_N - 1)) {
+        int i = live_hash[h];
+        if (i < 0) return -1;
+        if (i < live.n && !strcmp(live.v[i].slug, slug)) return i;
+    }
+    return -1;
+}
+static void lh_put(int i) {
+    unsigned h = lh_key(live.v[i].slug), k;
+    for (k = 0; k < LH_N; k++, h = (h + 1) & (LH_N - 1)) if (live_hash[h] < 0) { live_hash[h] = i; return; }
+}
+static void lh_build(void) { int i; memset(live_hash, 0xff, sizeof(live_hash)); for (i = 0; i < live.n; i++) lh_put(i); }
+#ifdef HOME_DEMO
+static int demo_dup_pages = -1;   /* solo pruebas: "prueba-repetidas.txt" = N -> las N paginas siguientes de "Mostrar mas" vuelven repetidas */
+#endif
 static void load_live(int reset) {
     if (net_notice) ui_notice(NULL);
     sh_net_retry();   /* Actualizar: reintenta la red aunque haya fallado hace poco */
@@ -303,24 +327,49 @@ static void load_live(int reset) {
         live_more = 0; cat_sel = sel = 0; scroll = scroll_t = 0;
         klist_clear(&live); live_after[0] = 0;
         if (!cur_game[0]) strips_reset();   /* Inicio: las tiras por categoria se vuelven a pedir (idioma / Actualizar) */
-    }
-    int n0 = live.n, added;
-    int r; BUSY(r = tw_live(cur_game, live_after, sizeof(live_after), &live, &more, err, sizeof(err)));
-    {   /* la pagina siguiente puede repetir el ultimo directo (cursor por espectadores): sin duplicados */
-        int i, j, o = n0;
-        for (i = n0; i < live.n; i++) {
-            for (j = 0; j < o; j++) if (!strcmp(live.v[j].slug, live.v[i].slug)) break;
-            if (j < o) continue;
-            if (o != i) live.v[o] = live.v[i];
-            o++;
+    } else thumbs_trim(3u << 20);   /* Mostrar mas: soltar las miniaturas de las filas que ya quedaron fuera de vista */
+#ifdef HOME_DEMO
+    if (demo_dup_pages < 0) { char b[8] = ""; demo_dup_pages = sh_cfg_read("prueba-repetidas.txt", b, sizeof b) ? atoi(b) : 0; }
+#endif
+    /* cada pagina llega a una lista aparte (la grilla no cambia mientras se dibuja la espera) y se agregan solo los
+       canales nuevos (hash de slugs: la pagina siguiente puede repetir directos, el cursor va por espectadores) hasta LIVE_CAP.
+       Una pagina con cursor pero toda repetida no corta la lista: se pide la siguiente, hasta LIVE_SKIP_MAX veces. */
+    klist_t pg = { 0 };
+    int r = 0, added = 0, capped = live.n >= LIVE_CAP, skips = 0, i;
+    lh_build();
+    while (!capped) {
+        int got = 0;
+        klist_clear(&pg); more = 0;
+        BUSY(r = tw_live(cur_game, live_after, sizeof(live_after), &pg, &more, err, sizeof(err)));
+#ifdef HOME_DEMO
+        if (!reset && r > 0 && demo_dup_pages > 0 && live.n) {
+            demo_dup_pages--;
+            for (i = 0; i < pg.n; i++) pg.v[i] = live.v[(live.n - 1 - i % live.n + live.n) % live.n];
+            dlog("prueba: pagina forzada repetida (%d directos; quedan %d)", pg.n, demo_dup_pages);
         }
-        live.n = o; added = o - n0;
+#endif
+        for (i = 0; i < pg.n; i++) {
+            kstream_t *s;
+            if (live.n >= LIVE_CAP) break;
+            if (lh_find(pg.v[i].slug) >= 0) continue;
+            if (!(s = klist_add(&live))) break;
+            *s = pg.v[i]; lh_put(live.n - 1); got++;
+        }
+        added += got;
+        if (live.n >= LIVE_CAP) { capped = 1; break; }
+        if (r <= 0 || !more || got > 0) break;
+        if (skips >= LIVE_SKIP_MAX) break;
+        skips++;
+        dlog("mostrar mas: pagina sin canales nuevos (%d repetidos), se pide la siguiente (%d/%d)", pg.n, skips, LIVE_SKIP_MAX);
     }
+    klist_clear(&pg);
     live_loaded = 1;
-    live_more = r > 0 && more && added > 0;
+    live_more = r > 0 && more && added > 0 && !capped;
     if (reset) snprintf(live_err, sizeof(live_err), "%s", r < 0 ? err : "");
-    if (!reset && (r < 0 || added == 0) && (r >= 0 || sh_net_up())) { LOG("mostrar mas: r=%d nuevos=%d err=%s", r, added, err); ui_toast(T("No hay m\xc3\xa1s canales")); }   /* antes el boton desaparecia sin avisar */
+    if (capped && !reset) { dlog("mostrar mas: tope de %d canales (nuevos=%d)", LIVE_CAP, added); ui_toast(T("Llegaste al m\xc3\xa1ximo de canales")); }
+    else if (!reset && (r < 0 || added == 0) && (r >= 0 || sh_net_up())) { LOG("mostrar mas: r=%d nuevos=%d err=%s", r, added, err); dlog("mostrar mas: fin r=%d nuevos=%d saltos=%d", r, added, skips); ui_toast(T("No hay m\xc3\xa1s canales")); }   /* antes el boton desaparecia sin avisar */
     else if (r < 0) net_err_toast(err);
+    if (!reset && added > 0 && !capped) dlog("mostrar mas: +%d canales (total %d, paginas repetidas salteadas %d)", added, live.n, skips);
     LOG("live[%s]: r=%d n=%d more=%d mock=%d err=%s", cur_game, r, live.n, live_more, k_last_mock, err);
     if (!cur_game[0] && r > 0 && reset) {      /* la barra lateral sigue el feed general */
         int i; klist_clear(&side);
