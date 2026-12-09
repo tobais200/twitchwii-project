@@ -19,6 +19,7 @@
 
 #define GQL_URL  "https://gql.twitch.tv/gql"
 #define GQL_CID  "kimne78kx3ncx6brgo4mv6wki5h1ko"     /* client-id publico de la web de twitch.tv */
+#define GQL_CID_TV "ue6666qo983tsx6so1t0vnawi233wa"   /* client-id publico de la app de Twitch para TV: acepta paginas con cursor (la web pide "integrity check") */
 
 int  ui_lang_explicit = 0;   /* interface language chosen by the user (or loaded from SD/USB) */
 char k_server[128] = "";
@@ -204,9 +205,10 @@ static int kget(const char *url, sh_resp_t *r, char *err, int esz) {
 }
 
 /* POST a gql.twitch.tv (modo directo). Devuelve el objeto "data" o NULL. */
-static const char *gql(const char *body, sh_resp_t *r, char *err, int esz) {
+static const char *gql_cid(const char *body, int tv, sh_resp_t *r, char *err, int esz) {
     static const char *hdr[] = { "Client-Id: " GQL_CID, "Content-Type: text/plain;charset=UTF-8", NULL };
-    sh_request("POST", GQL_URL, hdr, body, NULL, r);
+    static const char *hdr_tv[] = { "Client-Id: " GQL_CID_TV, "Content-Type: text/plain;charset=UTF-8", NULL };
+    sh_request("POST", GQL_URL, tv ? hdr_tv : hdr, body, NULL, r);
     if (!check_resp(r, 0, err, esz)) return NULL;
     const char *d = jget(jws(r->data), "data");
     if (!d || jis_null(d)) {
@@ -218,6 +220,7 @@ static const char *gql(const char *body, sh_resp_t *r, char *err, int esz) {
     }
     return d;
 }
+static const char *gql(const char *body, sh_resp_t *r, char *err, int esz) { return gql_cid(body, 0, r, err, esz); }
 
 /* escapa texto para meterlo en un string JSON */
 static void jesc(const char *s, char *o, int osz) {
@@ -363,9 +366,16 @@ int tw_live_n(const char *game, int first, char *after, int asz, klist_t *out, i
                 "{\"query\":\"query($n:Int,$a:Cursor,$l:[Language!]){streams(first:$n,after:$a,options:{languages:$l,sort:VIEWER_COUNT})"
                 "{edges{cursor node{" GQL_STREAM_FIELDS "}} pageInfo{hasNextPage}}}\",\"variables\":{\"n\":%d,\"a\":%s,\"l\":%s}}", first, ca, lg);
         }
-        d = gql(body, &r, err, esz);
+        int paged = after[0] != 0;
+        d = gql_cid(body, paged, &r, err, esz);   /* "Mostrar mas" (con cursor): client-id de la app de TV */
         if (!d) { sh_resp_free(&r); return -1; }
         const char *conn = (game && game[0]) ? jpath(d, "game.streams") : jget(d, "streams");
+        if (!conn || jis_null(conn)) {   /* p. ej. IntegrityCheckFailed: data.streams = null con "errors"; antes se tomaba como 0 sin aviso */
+            char m[160] = "";
+            const char *ee = jget(jws(r.data), "errors");
+            if (ee && (ee = jarr_first(ee))) jcopy(ee, "message", m, sizeof(m));
+            if (m[0]) { snprintf(err, esz, T("Twitch (GraphQL): %s"), m); after[0] = 0; sh_resp_free(&r); return -1; }
+        }
         arr = conn && !jis_null(conn) ? jget(conn, "edges") : NULL;
         after[0] = 0;
         for (e = arr ? jarr_first(arr) : NULL; e; e = jarr_next(e)) {

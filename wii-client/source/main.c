@@ -260,7 +260,7 @@ static void net_err_toast(const char *err) {
  * (servidor companion, error o vacio) se usan los primeros directos de la lista del Inicio. Hasta 6. */
 #define CAR_MAX 6
 static kstream_t car_items[CAR_MAX];
-static int car_n = 0, car_sel = 0, car_from_feat = 0;
+static int car_n = 0, car_sel = 0, car_from_feat = 0, car_stale = 0;
 static void load_featured(void) {
     static klist_t fl;      /* chico: featuredStreams no trae etiquetas */
     char err[220] = "";
@@ -275,6 +275,7 @@ static void load_featured(void) {
         car_items[car_n++] = fl.v[i];
     }
     car_from_feat = car_n > 0;
+    car_stale = 0;
     klist_clear(&fl);
     for (i = 0; i < nflt && car_n < CAR_MAX; i++) {     /* completar / reemplazo con los directos del Inicio */
         const kstream_t *s = filtered_stream(i);
@@ -303,18 +304,31 @@ static void load_live(int reset) {
         klist_clear(&live); live_after[0] = 0;
         if (!cur_game[0]) strips_reset();   /* Inicio: las tiras por categoria se vuelven a pedir (idioma / Actualizar) */
     }
+    int n0 = live.n, added;
     int r; BUSY(r = tw_live(cur_game, live_after, sizeof(live_after), &live, &more, err, sizeof(err)));
+    {   /* la pagina siguiente puede repetir el ultimo directo (cursor por espectadores): sin duplicados */
+        int i, j, o = n0;
+        for (i = n0; i < live.n; i++) {
+            for (j = 0; j < o; j++) if (!strcmp(live.v[j].slug, live.v[i].slug)) break;
+            if (j < o) continue;
+            if (o != i) live.v[o] = live.v[i];
+            o++;
+        }
+        live.n = o; added = o - n0;
+    }
     live_loaded = 1;
-    live_more = r > 0 && more;
-    snprintf(live_err, sizeof(live_err), "%s", r < 0 ? err : "");
-    if (r < 0) net_err_toast(err);
+    live_more = r > 0 && more && added > 0;
+    if (reset) snprintf(live_err, sizeof(live_err), "%s", r < 0 ? err : "");
+    if (!reset && (r < 0 || added == 0) && (r >= 0 || sh_net_up())) { LOG("mostrar mas: r=%d nuevos=%d err=%s", r, added, err); ui_toast(T("No hay m\xc3\xa1s canales")); }   /* antes el boton desaparecia sin avisar */
+    else if (r < 0) net_err_toast(err);
     LOG("live[%s]: r=%d n=%d more=%d mock=%d err=%s", cur_game, r, live.n, live_more, k_last_mock, err);
     if (!cur_game[0] && r > 0 && reset) {      /* la barra lateral sigue el feed general */
         int i; klist_clear(&side);
         for (i = 0; i < live.n && i < 14; i++) { kstream_t *s = klist_add(&side); if (s) *s = live.v[i]; }
     }
     rebuild_filter();
-    if (reset && !cur_game[0]) load_featured();   /* carrusel destacado (misma pantalla de carga) */
+    if (reset && !cur_game[0] && !live_tab) load_featured();   /* carrusel destacado (misma pantalla de carga) */
+    else if (reset && !cur_game[0]) car_stale = 1;   /* En vivo: el carrusel no se ve; se rehace al volver al Inicio */
     sui_busy_end();
     ui_backdrop_suspend(0);
     net_notice_update();
@@ -523,6 +537,13 @@ static void go_home(void) {
     screen = SCR_HOME;
     if (live_tab) { live_tab = 0; scroll = scroll_t = 0; hrow = 0; thumbs_trim(0); }   /* de "En vivo" a Inicio: arriba, el foco lo acomoda el Inicio */
     if (was || !live_loaded) load_live(1);
+    else if (car_stale) {   /* Idioma / Actualizar en En vivo: el carrusel se pide recien ahora */
+        ui_backdrop_suspend(1);
+        sui_busy("TwitchWii", T("Cargando canales en vivo..."));
+        load_featured();
+        sui_busy_end();
+        ui_backdrop_suspend(0);
+    }
 }
 
 static void check_server(void) {
@@ -1799,7 +1820,7 @@ int main(int argc, char **argv) {
         u64 now = gettime();
         int moved = abs(in_ptr.x - last_px) + abs(in_ptr.y - last_py) >= 2 || in_ptr.valid != last_pv;
         int ms = ticks_to_millisecs(now - last_full);
-        int dirty = d || moved || (screen == SCR_HOME && home_anim) || scroll != scroll_t || bscroll != bscroll_t || fscroll != fscroll_t || (screen == SCR_SEARCH && s_vy != s_vy_t) || screen != last_screen || ms >= 250;
+        int dirty = d || plus_go || minus_go || moved || (screen == SCR_HOME && home_anim) || scroll != scroll_t || bscroll != bscroll_t || fscroll != fscroll_t || (screen == SCR_SEARCH && s_vy != s_vy_t) || screen != last_screen || ms >= 250;
         if (!dirty) { VIDEO_WaitVSync(); continue; }
         thumbs_frame();
         if (screen == SCR_BROWSE || screen == SCR_FOLLOW) live_tab = 0;
