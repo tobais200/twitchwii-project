@@ -258,7 +258,7 @@ static int h_act = HA_NONE, h_arg = 0;
 static int grid_content(void) {
     if (strips_mode()) return home_extra() + 6;
     int rows = (nflt + COLS - 1) / COLS;
-    return grid_y_extra + rows * (CH + CGAP_Y) + (live_more ? MORE_H + 6 : 0);
+    return grid_y_extra + rows * (CH + CGAP_Y) + (grid_more() ? MORE_H + 6 : 0);
 }
 static void ensure_visible(void) {
     int top, bot;
@@ -637,7 +637,7 @@ static void draw_home(void) {
     gfx_clear(C_BG);
     grid_y_extra = home_extra();
     int sm = strips_mode();
-    int ncards = sm ? 0 : nflt + (live_more ? 1 : 0);
+    int ncards = sm ? 0 : nflt + (grid_more() ? 1 : 0);
     int content = grid_content();
     int maxs = content > VIEW_H - 8 ? content - VIEW_H + 8 : 0;
     if (scroll_t > maxs) scroll_t = maxs;
@@ -692,6 +692,26 @@ static void draw_home(void) {
             thumbs_trim(0);
 #ifdef HOME_DEMO
             { char m1[300]; thumbs_mem(m1, sizeof m1); dlog("inicio: miniaturas fuera de vista liberadas: %s", m1); }
+#endif
+        }
+    } else if (nflt > COLS * 3) {
+        /* r15: grilla (En vivo / categoria, hasta 120): ventana de miniaturas = filas visibles + GRID_WIN filas arriba y abajo.
+         * Las de la ventana se tocan en cada cuadro (las de al lado se precargan y no parpadean al volver); al desplazarse
+         * se recorta a ~2,5 MB cada 15 cuadros y, al asentarse, se suelta todo lo que quedo fuera de la ventana. */
+#define GRID_WIN 1
+        static int gsettle = 0, glast = -1, gtc = 0;
+        int rh = CH + CGAP_Y, r0 = (scroll - grid_y_extra) / rh - GRID_WIN, r1 = (scroll + VIEW_H - grid_y_extra) / rh + GRID_WIN, j;
+        if (r0 < 0) r0 = 0;
+        for (j = r0 * COLS; j < nflt && j < (r1 + 1) * COLS; j++) {
+            const kstream_t *c = filtered_stream(j);
+            if (c) { thumb_get(c->thumb); thumb_get(c->avatar); }
+        }
+        if (scroll != scroll_t) { gsettle = 0; if (++gtc >= 15) { gtc = 0; thumbs_trim(2560 * 1024); } }
+        else if (++gsettle == 12 && glast != scroll_t) {
+            glast = scroll_t;
+            thumbs_trim(0);
+#ifdef HOME_DEMO
+            { char m1[300]; thumbs_mem(m1, sizeof m1); dlog("grilla: filas %d-%d de %d, fuera de la ventana liberadas: %s", r0, r1, (nflt + COLS - 1) / COLS, m1); }
 #endif
         }
     }

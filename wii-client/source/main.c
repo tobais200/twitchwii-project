@@ -203,6 +203,7 @@ static void fmt_dur(int s, char *o, int sz) {
     else snprintf(o, sz, "%d:%02d", s / 60, s % 60);
 }
 
+static void fp_sync(void);
 static int hidden_by_filter(const kstream_t *s) { return !k_show_mature && (s->mature || s->gambling); }
 
 static void rebuild_filter(void) {
@@ -229,6 +230,7 @@ static void rebuild_filter(void) {
     }
     if (sel < 0) sel = 0;
     if (sel > nflt) sel = nflt;
+    fp_sync();
 }
 
 /* Language table is static; keep all three entry points in sync. */
@@ -309,6 +311,26 @@ static void lh_put(int i) {
     for (k = 0; k < LH_N; k++, h = (h + 1) & (LH_N - 1)) if (live_hash[h] < 0) { live_hash[h] = i; return; }
 }
 static void lh_build(void) { int i; memset(live_hash, 0xff, sizeof(live_hash)); for (i = 0; i < live.n; i++) lh_put(i); }
+/* r15: con un chip de categoria activo en En vivo, "Mostrar mas" pide las paginas de ESA categoria (como la grilla de
+ * una categoria, con su propio cursor); el cursor del feed general (live_after) queda para "Todo". Cambiar de chip o
+ * volver a "Todo" reinicia este paginado; el tope, el hash de duplicados y el salto de paginas repetidas son los mismos. */
+static char fp_cat[48] = "", fp_game[64] = "", fp_after[200] = "";
+static int fp_more = 0;
+static int chip_paging(void) { return !cur_game[0] && cat_sel > 0 && cat_sel <= ncats; }
+static void fp_sync(void) {
+    int i;
+    if (!chip_paging()) { if (fp_cat[0]) dlog("mostrar mas: sin chip, paginado del feed general"); fp_cat[0] = fp_game[0] = fp_after[0] = 0; fp_more = 0; return; }
+    if (!strcmp(fp_cat, cats[cat_sel - 1])) return;
+    snprintf(fp_cat, sizeof(fp_cat), "%s", cats[cat_sel - 1]);
+    fp_game[0] = fp_after[0] = 0;
+    for (i = 0; i < live.n; i++) if (!strcmp(live.v[i].cat, fp_cat) && live.v[i].catslug[0]) { snprintf(fp_game, sizeof(fp_game), "%s", live.v[i].catslug); break; }
+    fp_more = fp_game[0] != 0;
+    dlog("mostrar mas: chip '%s' -> categoria '%s' (paginado propio)", fp_cat, fp_game);
+}
+static int grid_more(void) {   /* el boton "Mostrar mas" de la grilla */
+    if (live.n >= LIVE_CAP) return 0;
+    return chip_paging() ? fp_more : live_more;
+}
 #ifdef HOME_DEMO
 static int demo_dup_pages = -1;   /* solo pruebas: "prueba-repetidas.txt" = N -> las N paginas siguientes de "Mostrar mas" vuelven repetidas */
 #endif
@@ -336,11 +358,14 @@ static void load_live(int reset) {
        Una pagina con cursor pero toda repetida no corta la lista: se pide la siguiente, hasta LIVE_SKIP_MAX veces. */
     klist_t pg = { 0 };
     int r = 0, added = 0, capped = live.n >= LIVE_CAP, skips = 0, i;
+    int chip = !reset && chip_paging() && fp_game[0];   /* chip activo: paginas de esa categoria */
+    const char *pgame = chip ? fp_game : cur_game;
+    char *pafter = chip ? fp_after : live_after; int pasz = chip ? (int)sizeof(fp_after) : (int)sizeof(live_after);
     lh_build();
     while (!capped) {
         int got = 0;
         klist_clear(&pg); more = 0;
-        BUSY(r = tw_live(cur_game, live_after, sizeof(live_after), &pg, &more, err, sizeof(err)));
+        BUSY(r = tw_live(pgame, pafter, pasz, &pg, &more, err, sizeof(err)));
 #ifdef HOME_DEMO
         if (!reset && r > 0 && demo_dup_pages > 0 && live.n) {
             demo_dup_pages--;
@@ -364,12 +389,13 @@ static void load_live(int reset) {
     }
     klist_clear(&pg);
     live_loaded = 1;
-    live_more = r > 0 && more && added > 0 && !capped;
+    if (chip) fp_more = r > 0 && more && added > 0 && !capped;
+    else live_more = r > 0 && more && added > 0 && !capped;
     if (reset) snprintf(live_err, sizeof(live_err), "%s", r < 0 ? err : "");
     if (capped && !reset) { dlog("mostrar mas: tope de %d canales (nuevos=%d)", LIVE_CAP, added); ui_toast(T("Llegaste al m\xc3\xa1ximo de canales")); }
     else if (!reset && (r < 0 || added == 0) && (r >= 0 || sh_net_up())) { LOG("mostrar mas: r=%d nuevos=%d err=%s", r, added, err); dlog("mostrar mas: fin r=%d nuevos=%d saltos=%d", r, added, skips); ui_toast(T("No hay m\xc3\xa1s canales")); }   /* antes el boton desaparecia sin avisar */
     else if (r < 0) net_err_toast(err);
-    if (!reset && added > 0 && !capped) dlog("mostrar mas: +%d canales (total %d, paginas repetidas salteadas %d)", added, live.n, skips);
+    if (!reset && added > 0 && !capped) dlog("mostrar mas: +%d canales (total %d, paginas repetidas salteadas %d)%s%s", added, live.n, skips, chip ? " chip " : "", chip ? fp_game : "");
     LOG("live[%s]: r=%d n=%d more=%d mock=%d err=%s", cur_game, r, live.n, live_more, k_last_mock, err);
     if (!cur_game[0] && r > 0 && reset) {      /* la barra lateral sigue el feed general */
         int i; klist_clear(&side);
@@ -1907,7 +1933,7 @@ int main(int argc, char **argv) {
 
         if (screen == SCR_HOME) {
             int sm = strips_mode();
-            int ncards = sm ? 0 : nflt + (live_more ? 1 : 0);
+            int ncards = sm ? 0 : nflt + (grid_more() ? 1 : 0);
             switch (h_act) {
             case HA_STRIP: { int k = h_arg / 100, i = h_arg % 100; if (k < NSTRIP && i < hstrip[k].n) { kstream_t it = hstrip[k].v[i]; hstrip_sel[k] = i; hrow = HS_ROW0 + k; open_channel(&it, it.slug); } continue; }
             case HA_STRIPALL: { int k = h_arg; if (k >= 0 && k < NSTRIP && hstrip_cat[k] >= 0 && hstrip_cat[k] < nhome_cats) open_category(&home_cats[hstrip_cat[k]]); continue; }
