@@ -87,6 +87,15 @@ static volatile int blk_peak[NBLK];
 #define TEMPO_RAMP  0.02f               /* por segundo de audio: 1 -> 0,92 en 4 s */
 #define CUSH_LOW    10.5                /* s de colchon (anillo + cola + segmentos publicados sin bajar) */
 #define CUSH_HIGH   12.5
+/* r22 (Ronda 25 nota 1): el colchon que se pierde en cada fin de anuncio (hueco de publicacion ~5 s - lo ganado estirando el anuncio)
+   no se recuperaba nunca (contenido siempre 1x): 9,4 -> 7,4 -> 5,4 s en dos cortes. Ahora el contenido tambien se estira, pero
+   suave y sin cambiar el tono (mismo WSOLA, TEMPO_REC = 0,975: 1 s de colchon cada 40 s), con la misma rampa, el mismo estado unico
+   con >= 4 s y histeresis sobre el minimo movil del colchon: entra con < CUSH_REC_ON, sale con >= CUSH_REC_OFF (el minimo del
+   diente de sierra de un vivo recien abierto es ~9,4 s; 9,6 s de minimo = ~11 s de colchon medio). Si en 90 s estirando el colchon
+   no sube 0,5 s (la lista no deja atrasarse mas) se deja de intentar 120 s. */
+#define TEMPO_REC   0.975f
+#define CUSH_REC_ON  8.6
+#define CUSH_REC_OFF 9.6
 #define LIVE_START_S 11.0               /* empezar el vivo con >= 11 s de segmentos por delante (si la lista los tiene) */
 static volatile float blk_tempo[NBLK];
 static volatile float clk_tempo = 1.0f;
@@ -480,7 +489,10 @@ static float ts_midm[TS_OVL];
 static int ts_n = 0, ts_mid_at = 0, ts_active = 0;
 static double ts_pts0 = 0, ts_frac = 0;
 static float ts_tempo = 1.0f;
-static int ts_on = 0, ts_deep = 0; static u64 ts_on_t = 0, ts_ad_t0 = 0;
+static int ts_lvl = 0; static u64 ts_on_t = 0, ts_ad_t0 = 0;   /* r22: 0 = 1x, 1 = anuncio 0,92, 2 = anuncio 0,88, 3 = recupero 0,975 */
+static u64 rec_t0 = 0, rec_cool = 0; static double rec_c0 = 0;
+#define ts_on (ts_lvl != 0)
+static float ts_target(void) { return ts_lvl == 1 ? TEMPO_AD : ts_lvl == 2 ? TEMPO_AD_LOW : ts_lvl == 3 ? TEMPO_REC : 1.0f; }
 static int ts_prev_ad = 0;
 static double cmin_prev = 1e9, cmin_cur = 1e9; static u64 cwin_t = 0;   /* minimo movil del colchon */
 
@@ -517,7 +529,7 @@ static void ts_flush(void) {
     dlog("audio: estirador vaciado (%d muestras crudas) | audio %d blq sq %d (%.1f s) colchon %.1f s", n, full_blocks(), sq_count, (double)sq_dur, full_blocks() * (BLKFR / 48000.0) + sq_dur + net_ahead_s);
 #endif
 }
-static void ts_reset(void) { ts_active = 0; ts_n = 0; ts_mid_at = 0; ts_frac = 0; ts_tempo = 1.0f; wr_tempo = 1.0f; ts_on = 0; ts_on_t = 0; ts_prev_ad = 0; ts_ad_t0 = 0; ts_deep = 0; cwin_t = 0; }
+static void ts_reset(void) { ts_active = 0; ts_n = 0; ts_mid_at = 0; ts_frac = 0; ts_tempo = 1.0f; wr_tempo = 1.0f; ts_lvl = 0; ts_on_t = 0; ts_prev_ad = 0; ts_ad_t0 = 0; cwin_t = 0; rec_t0 = 0; rec_cool = 0; }
 static double ts_cushion(void) {
     double r = 0;   /* lo que falta leer del segmento actual */
     if (rd_seg && rd_seg->n > 0 && rd_pos < rd_seg->n) r = rd_seg->dur * (rd_seg->n - rd_pos) / (double)rd_seg->n;
@@ -525,51 +537,70 @@ static double ts_cushion(void) {
 }
 
 /* entrada del audio decodificado (en lugar de push_pcm) */
-static void ts_feed(const short *p, int n, double pts) {
-    int ad = dmx_ad && !vod_mode && !SINVEL;
-    u64 now = gettime();
-    /* el contenido nunca se estira: al pasar de anuncio a vivo, vaciar enseguida (sin esperar la rampa ni los 4 s) */
-    if (!ad) {
-        if (ts_on) {
 #ifdef HOME_DEMO
-            dlog("audio: estirar anuncio NO (fin del anuncio, tempo %.3f, %u ms en el estado) | colchon %.1f s", ts_tempo, (unsigned)ticks_to_millisecs(now - ts_on_t), ts_cushion());
+static const char *lvl_name(int l) { return l == 0 ? "1x" : l == 1 ? "anuncio 0.92" : l == 2 ? "anuncio 0.88" : "recupero 0.975"; }
 #endif
-            ts_on = 0; ts_deep = 0; ts_on_t = now;
-        }
+static void ts_feed(const short *p, int n, double pts) {
+    int live = !vod_mode && !SINVEL;
+    int ad = dmx_ad && live;
+    u64 now = gettime();
+    if (!live) {   /* VOD: siempre 1x */
+        if (ts_lvl) { ts_lvl = 0; ts_on_t = now; }
         ts_flush(); ts_prev_ad = 0;
         push_pcm(p, n, pts);
         return;
     }
-    if (!ts_prev_ad) { ts_ad_t0 = now; cwin_t = 0; }
-    ts_prev_ad = 1;
-    /* decision con histeresis y >= 4 s por estado; tope de 120 s estirando seguidos (si todo pareciera anuncio). El colchon sube 2 s
-       de golpe cada vez que entra un segmento y baja hasta el proximo (diente de sierra): se decide con el minimo de los ultimos 4-8 s */
-    {
-        double c0 = ts_cushion();
-        if (!cwin_t || ticks_to_millisecs(now - cwin_t) >= 4000) { cmin_prev = cwin_t ? cmin_cur : c0; cmin_cur = c0; cwin_t = now; }
-        else if (c0 < cmin_cur) cmin_cur = c0;
-        double c = cmin_prev < cmin_cur ? cmin_prev : cmin_cur;
-        /* r21: un solo estado de velocidad para el audio del anuncio (1x / TEMPO_AD / TEMPO_AD_LOW) y un solo reloj: cualquier
-           cambio de velocidad espera >= 4 s desde el anterior (Ronda 23 nota 3: antes el encendido y el nivel tenian relojes
-           separados y podian cambiar con 1,2 s de diferencia). La unica excepcion es el fin del anuncio (arriba): el contenido
-           nunca se estira. */
+    /* minimo movil del colchon (el colchon sube 2 s de golpe con cada segmento y baja hasta el proximo: diente de sierra): se decide
+       con el minimo de los ultimos 4-8 s. Se reinicia en cada borde anuncio/vivo (ahi el colchon salta). */
+    if (ad != ts_prev_ad) { cwin_t = 0; if (ad) ts_ad_t0 = now; }
+    double c0 = ts_cushion();
+    if (!cwin_t || ticks_to_millisecs(now - cwin_t) >= 4000) { cmin_prev = cwin_t ? cmin_cur : c0; cmin_cur = c0; cwin_t = now; }
+    else if (c0 < cmin_cur) cmin_cur = c0;
+    double c = cmin_prev < cmin_cur ? cmin_prev : cmin_cur;
+    int lvl = ts_lvl, want = lvl;
+    if (!ad && ts_prev_ad && (lvl == 1 || lvl == 2)) {
+        /* fin del anuncio: el anuncio no sigue a 0,92/0,88 sobre el contenido (excepcion a los 4 s). Si falta colchon se pasa directo al
+           recupero suave (el tempo sube enseguida a 0,975: hay un corte de imagen en el borde); si no, 1x y el estirador se vacia */
+        want = (c0 < CUSH_REC_OFF && (!rec_cool || now > rec_cool)) ? 3 : 0;
+#ifdef HOME_DEMO
+        dlog("audio: estirar %s (fin del anuncio, tempo %.3f, %u ms en el estado) | colchon %.1f s", want ? "recupero 0.975" : "NO (1x)", ts_tempo, (unsigned)ticks_to_millisecs(now - ts_on_t), c0);
+#endif
+        ts_lvl = want; ts_on_t = now;
+        if (want == 3) { if (ts_tempo < TEMPO_REC) ts_tempo = TEMPO_REC; rec_t0 = now; rec_c0 = c0; }
+        else ts_flush();
+        lvl = want;
+    } else {
+        /* r21: un solo estado de velocidad (1x / 0,92 / 0,88 / r22: recupero 0,975) y un solo reloj: cualquier cambio espera >= 4 s
+           desde el anterior (Ronda 23 nota 3). Excepcion: el fin del anuncio (arriba). */
         int hold = !ts_on_t || ticks_to_millisecs(now - ts_on_t) >= 4000;
-        int capped = ticks_to_millisecs(now - ts_ad_t0) > 120000;
-        int lvl = ts_on ? (ts_deep ? 2 : 1) : 0, want = lvl;
-        if (hold) {
+        if (hold && ad) {
+            int capped = ticks_to_millisecs(now - ts_ad_t0) > 120000;   /* tope de 120 s estirando seguidos (si todo pareciera anuncio) */
+            int l = lvl == 3 ? 0 : lvl;
             if (capped) want = 0;
-            else if (lvl == 0) { if (c < CUSH_LOW) want = c < CUSH_DEEP ? 2 : 1; }
+            else if (l == 0) { if (c < CUSH_LOW) want = c < CUSH_DEEP ? 2 : 1; }
             else if (c >= CUSH_HIGH) want = 0;
-            else if (lvl == 1 && c < CUSH_DEEP) want = 2;
-            else if (lvl == 2 && c >= CUSH_DEEP_OFF) want = 1;
+            else if (l == 1 && c < CUSH_DEEP) want = 2;
+            else if (l == 2 && c >= CUSH_DEEP_OFF) want = 1;
+        } else if (hold) {   /* contenido: solo 1x o recupero suave */
+            if (lvl == 1 || lvl == 2) want = 3;   /* no deberia pasar (el borde lo resuelve arriba) */
+            if (want == 0 && c < CUSH_REC_ON && (!rec_cool || now > rec_cool)) want = 3;
+            else if (want == 3) {
+                if (c >= CUSH_REC_OFF) want = 0;
+                else if (rec_t0 && ticks_to_millisecs(now - rec_t0) > 90000) {
+                    if (c < rec_c0 + 0.5) { want = 0; rec_cool = now + millisecs_to_ticks(120000); }
+                    else { rec_t0 = now; rec_c0 = c; }   /* sube: seguir */
+                }
+            }
         }
         if (want != lvl) {
 #ifdef HOME_DEMO
-            dlog("audio: estirar anuncio %s (colchon %.1f s: anillo %d blq, cola %d seg %.1f s, publicados %.1f s; %u ms en el estado anterior)", want == 0 ? "NO (1x)" : want == 1 ? "SI 0.92" : "SI 0.88", c, full_blocks(), sq_count, (double)sq_dur, (double)net_ahead_s, ts_on_t ? (unsigned)ticks_to_millisecs(now - ts_on_t) : 0);
+            dlog("audio: estirar %s (colchon %.1f s: anillo %d blq, cola %d seg %.1f s, publicados %.1f s; %u ms en el estado anterior%s)", want == 0 ? "NO (1x)" : lvl_name(want), c, full_blocks(), sq_count, (double)sq_dur, (double)net_ahead_s, ts_on_t ? (unsigned)ticks_to_millisecs(now - ts_on_t) : 0, rec_cool && now < rec_cool ? ", recupero en pausa 120 s" : "");
 #endif
-            ts_on = want > 0; ts_deep = want == 2; ts_on_t = now;
+            if (want == 3 && lvl != 3) { rec_t0 = now; rec_c0 = c; }
+            ts_lvl = want; ts_on_t = now;
         }
     }
+    ts_prev_ad = ad;
     if (!ts_active) {
         if (!ts_on) { push_pcm(p, n, pts); return; }
         ts_active = 1; ts_n = 0; ts_mid_at = 0; ts_frac = 0; ts_tempo = 1.0f; ts_pts0 = pts;
@@ -586,7 +617,7 @@ static void ts_feed(const short *p, int n, double pts) {
         memcpy(ts_in + 2 * ts_n, p, take * 4); ts_n += take; p += take * 2; n -= take; pts += take / 48000.0;
         while (ts_n >= TS_SEEK + TS_SEQ && !abort_req) {
             u64 t0 = gettime();
-            float target = ts_on ? (ts_deep ? TEMPO_AD_LOW : TEMPO_AD) : 1.0f, step = TEMPO_RAMP * (TS_SEQ - TS_OVL) / 48000.0f;
+            float target = ts_target(), step = TEMPO_RAMP * (TS_SEQ - TS_OVL) / 48000.0f;
             if (ts_tempo > target) { ts_tempo -= step; if (ts_tempo < target) ts_tempo = target; }
             else if (ts_tempo < target) { ts_tempo += step; if (ts_tempo > target) ts_tempo = target; }
             if (!ts_on && ts_tempo >= 0.9999f) { ts_flush(); break; }   /* volvio a 1x: seguir sin estirar */
@@ -2035,9 +2066,9 @@ void tp_pstat(char *o, int sz) {   /* una linea con la ventana desde la ultima l
     {   /* r20: linea aparte (la de tirones ya pasa los 400 caracteres de dlog) */
         struct mallinfo mi = mallinfo();
         u32 a1 = (u32)SYS_GetArena1Hi() - (u32)SYS_GetArena1Lo(), a2 = (u32)SYS_GetArena2Hi() - (u32)SYS_GetArena2Lo();
-        dlog("r20: desc tapado %u | margen real %u KB (heap libre %u + MEM1 sin tomar %u + MEM2 sin tomar %u) | lista max %u ms | r21: tempo %.3f estirados %u blq, estirador %u us/iter max %u | colchon %.1f s (anillo %d, cola %d seg %.1f s, publicados %.1f s)",
+        dlog("r20: desc tapado %u | margen real %u KB (heap libre %u + MEM1 sin tomar %u + MEM2 sin tomar %u) | lista max %u ms | r21: tempo %.3f nivel %d estirados %u blq, estirador %u us/iter max %u | colchon %.1f s (anillo %d, cola %d seg %.1f s, publicados %.1f s)",
              (unsigned)ps_drop_hidden, (unsigned)((a1 + a2 + (u32)mi.fordblks) / 1024), (unsigned)(mi.fordblks / 1024), (unsigned)(a1 / 1024), (unsigned)(a2 / 1024),
-             (unsigned)ps_list_max, (double)clk_tempo, (unsigned)ts_out_blk, ts_iters ? (unsigned)(ts_us / ts_iters) : 0u, (unsigned)ts_us_max,
+             (unsigned)ps_list_max, (double)clk_tempo, ts_lvl, (unsigned)ts_out_blk, ts_iters ? (unsigned)(ts_us / ts_iters) : 0u, (unsigned)ts_us_max,
              full_blocks() * (BLKFR / 48000.0) + sq_dur + net_ahead_s, full_blocks(), sq_count, (double)sq_dur, (double)net_ahead_s);
         ts_us = 0; ts_iters = 0; ts_us_max = 0;
     }
