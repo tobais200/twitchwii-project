@@ -1180,12 +1180,15 @@ static void *vid_thread_body(void *arg) {
     u64 last_store = 0;
     long long dec_gen = -1;
 #ifdef HOME_DEMO
-    int vstall = 0;   /* solo pruebas: tras buscar en un VOD, el video se atasca N s (el audio sigue) para verificar el chat */
-    { char b[16] = ""; if (vod_mode == 1 && skip_rel > 0.05 && sh_cfg_read("prueba-vstall.txt", b, sizeof b)) vstall = atoi(b); }
+    int vstall = 0, vstall_armed = 1;   /* solo pruebas: tras buscar en un VOD, el video se atasca N s (el audio sigue) para verificar el chat */
 #endif
     (void)arg;
     while (!abort_req) {
 #ifdef HOME_DEMO
+        if (vstall_armed && vod_mode == 1 && skip_rel > 0.05) {   /* la busqueda llega con los hilos ya en marcha: armar la prueba al detectarla */
+            char b[16] = ""; vstall_armed = 0;
+            if (sh_cfg_read("prueba-vstall.txt", b, sizeof b)) vstall = atoi(b);
+        }
         if (vstall > 0 && vq_r != vq_w) { dlog("prueba: video atascado %d s", vstall); for (int k = 0; k < vstall * 20 && !abort_req; k++) usleep(50000); vstall = 0; dlog("prueba: video libre"); }
 #endif
         if (vq_r == vq_w || paused) { DW(vid, "sin-paquetes"); usleep(4000); continue; }
