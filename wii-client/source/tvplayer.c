@@ -47,7 +47,11 @@
 #include "dlog.h"
 
 /* ------------------------------------------------------------------ audio */
+#ifdef RING_MEM1   /* solo medicion: el anillo de la v1.5 (64 bloques en MEM1) para comparar la memoria libre */
+#define NBLK      64
+#else
 #define NBLK      128                     /* v1.6: 5,5 s de audio (el anillo esta en MEM2); antes 64 (2,7 s) */
+#endif
 #define BLKFR     2048                    /* 42.7 ms por bloque */
 #define BLKBYTES  (BLKFR * 4)
 #define START_BLK 20                      /* ~0.85 s antes de empezar */
@@ -285,8 +289,12 @@ void tp_init(void) {
     ASND_Init();
     ASND_Pause(0);
     LWP_MutexInit(&mtx, false);
-    {   /* v1.6: el anillo de audio (NBLK x 8 KB = 512 KB) va a MEM2 (un solo bloque, el DSP lo lee igual); antes ocupaba MEM1 */
+    {   /* v1.6: el anillo de audio (NBLK x 8 KB = 1 MB) va a MEM2 (un solo bloque, el DSP lo lee igual); antes ocupaba MEM1 */
+        #ifdef RING_MEM1
+        unsigned char *ab = NULL;
+#else
         unsigned char *ab = twitchwii_mem2_alloc((u32)BLKBYTES * NBLK, 32);
+#endif
         for (i = 0; i < NBLK; i++) {
             if (ab) blk[i] = (short *)(ab + (size_t)BLKBYTES * i);
             else { blk[i] = memalign(32, BLKBYTES); memset(blk[i], 0, BLKBYTES); }
@@ -1544,9 +1552,10 @@ void tp_stats(char *o, int sz) {
 /* ================================================================== interfaz nueva: pausa / vivo / buscar */
 #ifdef HOME_DEMO
 void tp_pstat(char *o, int sz) {   /* una linea con la ventana desde la ultima llamada; reinicia */
-    snprintf(o, sz, "mostrados %d huecos>100ms %d >200ms %d max %d ms | tarde>100ms %d max %d ms (fuera de rango %d) | bucle>50ms %d max %d ms | audio min %d blq sin_audio %d | vq min %d sq min %d | seg %d max %d ms lentos %d | dec max %d ms >40ms %d | store espera>30ms %d max %d ms | decod %d desc %d | %.1f fps",
+    snprintf(o, sz, "mostrados %d huecos>100ms %d >200ms %d max %d ms | tarde>100ms %d max %d ms (fuera de rango %d) | bucle>50ms %d max %d ms | audio min %d blq sin_audio %d | vq min %d sq min %d | seg %d max %d ms lentos %d | dec max %d ms >40ms %d | store espera>30ms %d max %d ms | decod %d desc %d | %.1f fps | mem1_libre %u KB mem2_libre %u KB",
              ps_shown, ps_gap100, ps_gap200, ps_gapmax, ps_late100, ps_latemax, ps_disc, ps_call50, ps_callmax, ps_aud_min == 9999 ? -1 : ps_aud_min, ps_starve,
-             ps_vq_min == 9999 ? -1 : ps_vq_min, ps_sq_min == 9999 ? -1 : ps_sq_min, ps_seg_n, ps_seg_max, ps_seg_slow, ps_dec_max, ps_dec_slow, ps_store_wait, ps_store_max, nframes, ndropped, fps_val);
+             ps_vq_min == 9999 ? -1 : ps_vq_min, ps_sq_min == 9999 ? -1 : ps_sq_min, ps_seg_n, ps_seg_max, ps_seg_slow, ps_dec_max, ps_dec_slow, ps_store_wait, ps_store_max, nframes, ndropped, fps_val,
+             (unsigned)(((u32)SYS_GetArena1Hi() - (u32)SYS_GetArena1Lo()) / 1024), (unsigned)(((u32)SYS_GetArena2Hi() - (u32)SYS_GetArena2Lo()) / 1024));
     ps_disc = ps_shown = ps_gap100 = ps_gap200 = ps_gapmax = ps_late100 = ps_latemax = ps_call50 = ps_callmax = 0; ps_starve = 0;
     ps_aud_min = ps_vq_min = ps_sq_min = 9999; ps_seg_n = ps_seg_max = ps_seg_slow = ps_dec_max = ps_dec_slow = ps_store_wait = ps_store_max = 0;
 }
