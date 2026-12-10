@@ -809,23 +809,81 @@ static long list_tmo_live(void) {
    (despues de un fallo) y solo con poco audio: no hay tormenta. Cada pedido tiene su tope; el vigilante usa el mayor de los dos. */
 static CURL *hc = NULL;
 static char hc_eb[CURL_ERROR_SIZE];
-static volatile u64 nc_dl = 0, hc_dl = 0;
+static volatile u64 hc_dl = 0;
 #define HEDGE_TMO_MS 1500L
 static int hedge_n = 0, hedge_won = 0;
+/* r22: la segunda conexion corre en su propio hilo (th_hedge): en la Wii (y en Dolphin) curl queda bloqueado dentro del socket de un
+   pedido colgado hasta que el vigilante lo corta (r22-H1 con curl multi en el mismo hilo: la segunda conexion nunca llego a salir),
+   asi que no se puede esperar a las dos desde el hilo de red. Si la segunda gana mientras la primera sigue colgada, el hilo de la
+   segunda corta los sockets de la primera (kill_list_socks) y el hilo de red sigue enseguida con su respuesta. */
+static lwp_t th_hedge = LWP_THREAD_NULL;
+static volatile int hg_state = 0, hg_quit = 0, hg_cancel = 0, hg_ok = 0, hg_fd = -1;   /* estado: 0 libre, 1 armado, 2 pidiendo, 3 listo */
+static volatile u64 hg_at = 0;
+static char hg_url[8192];
+static mem_t hg_m;
+static long hg_code = 0; static int hg_res = 0; static u64 hg_t0 = 0;
+static curl_socket_t hg_open_sock(void *cl, curlsocktype purpose, struct curl_sockaddr *a) {
+    (void)cl; (void)purpose;
+    int fd = socket(a->family, a->socktype, a->protocol);
+    if (fd >= 0) { guard_sock_add(fd); hg_fd = fd; }
+    return fd;
+}
+static int hg_close_sock(void *cl, curl_socket_t fd) { (void)cl; if (hg_fd == fd) hg_fd = -1; guard_sock_del(fd); return close(fd); }
+static int hg_prog(void *c, curl_off_t a, curl_off_t b, curl_off_t d, curl_off_t e) {
+    (void)c; (void)a; (void)b; (void)d; (void)e;
+    if (hg_cancel || hg_quit || abort_req) return 1;
+    { u64 dl = hc_dl; if (dl && gettime() > dl) return 1; }
+    return 0;
+}
+static void *hedge_body(void *arg) {
+    (void)arg;
+    while (!hg_quit) {
+        if (hg_state == 1) {
+            if (hg_cancel) { hg_state = 0; continue; }
+            if (gettime() >= hg_at) {
+                hg_state = 2;
+                memset(&hg_m, 0, sizeof hg_m); hg_m.max = 2 * 1024 * 1024; hg_m.pool = 0; hg_m.h = hc;
+                curl_easy_setopt(hc, CURLOPT_URL, hg_url);
+                curl_easy_setopt(hc, CURLOPT_TIMEOUT_MS, HEDGE_TMO_MS);
+                curl_easy_setopt(hc, CURLOPT_WRITEDATA, &hg_m);
+                u64 t0 = gettime(); hc_dl = t0 + millisecs_to_ticks(HEDGE_TMO_MS); hedge_n++;
+                dlog("hls: lista doble: segunda conexion a los %u ms | audio %d blq", (unsigned)ticks_to_millisecs(t0 - hg_t0), full_blocks());
+                CURLcode r = curl_easy_perform(hc);
+                hc_dl = 0; hg_res = (int)r; hg_code = 0;
+                curl_easy_getinfo(hc, CURLINFO_RESPONSE_CODE, &hg_code);
+                hg_ok = r == CURLE_OK && hg_code >= 200 && hg_code < 300 && hg_m.n > 0;
+                if (hg_ok && !hg_cancel) { int n = kill_list_socks(); dlog("hls: lista doble: la segunda respondio en %u ms; corto la primera (%d socket(s))", (unsigned)ticks_to_millisecs(gettime() - t0), n); }
+                else if (!hg_ok && !hg_cancel) dlog("hls: lista doble: la segunda fallo en %u ms (curl %d http %ld)", (unsigned)ticks_to_millisecs(gettime() - t0), hg_res, hg_code);
+                hg_state = 3;
+                continue;
+            }
+        }
+        usleep(hg_state ? 5000 : 20000);
+    }
+    return NULL;
+}
+static void hedge_stop(void) {
+    if (th_hedge != LWP_THREAD_NULL) {
+        hg_quit = 1; hg_cancel = 1;
+        { int fd = hg_fd; if (fd >= 0) guard_kill_fd(fd); }
+        LWP_JoinThread(th_hedge, NULL); th_hedge = LWP_THREAD_NULL;
+    }
+    if (hg_state == 3) free(hg_m.d);
+    memset(&hg_m, 0, sizeof hg_m);
+    hg_quit = 0; hg_state = 0; hg_cancel = 0; hc_dl = 0;
+    if (hc) { curl_easy_cleanup(hc); hc = NULL; }
+}
 static int fetch_list_h(const char *lurl, const char *rurl, mem_t *m, long tmo_ms, long hedge_ms) {
-    char errbuf[CURL_ERROR_SIZE] = "";
-    mem_t m2; memset(&m2, 0, sizeof m2);
-    CURLM *mh = curl_multi_init();
-    if (mh && !hc) {
+    if (hg_state == 3) { free(hg_m.d); memset(&hg_m, 0, sizeof hg_m); hg_state = 0; }
+    if (!hc) {
         hc = curl_easy_init();
         if (hc) {
             sh_curl_common(hc, hc_eb);
-            curl_easy_setopt(hc, CURLOPT_OPENSOCKETFUNCTION, tp_open_sock);
-            curl_easy_setopt(hc, CURLOPT_CLOSESOCKETFUNCTION, tp_close_sock);
+            curl_easy_setopt(hc, CURLOPT_OPENSOCKETFUNCTION, hg_open_sock);
+            curl_easy_setopt(hc, CURLOPT_CLOSESOCKETFUNCTION, hg_close_sock);
             curl_easy_setopt(hc, CURLOPT_WRITEFUNCTION, mem_wr);
             curl_easy_setopt(hc, CURLOPT_NOPROGRESS, 0L);
-            curl_easy_setopt(hc, CURLOPT_XFERINFOFUNCTION, net_prog);
-            curl_easy_setopt(hc, CURLOPT_XFERINFODATA, (void *)&hc_dl);
+            curl_easy_setopt(hc, CURLOPT_XFERINFOFUNCTION, hg_prog);
             curl_easy_setopt(hc, CURLOPT_LOW_SPEED_LIMIT, 4000L);
             curl_easy_setopt(hc, CURLOPT_LOW_SPEED_TIME, 5L);
             curl_easy_setopt(hc, CURLOPT_CONNECTTIMEOUT, 10L);
@@ -837,79 +895,45 @@ static int fetch_list_h(const char *lurl, const char *rurl, mem_t *m, long tmo_m
             curl_easy_setopt(hc, CURLOPT_FORBID_REUSE, 1L);
         }
     }
-    if (!mh || !hc) { if (mh) curl_multi_cleanup(mh); return fetch_x(lurl, m, 2 * 1024 * 1024, tmo_ms, 2); }
-    m->d = lst_buf; m->cap = lst_cap; m->n = 0; m->max = 2 * 1024 * 1024; m->pool = 2; m->h = nc; cy_net_last = 0;
-    curl_easy_setopt(nc, CURLOPT_TIMEOUT_MS, tmo_ms);
-    curl_easy_setopt(nc, CURLOPT_URL, lurl);
-    curl_easy_setopt(nc, CURLOPT_ERRORBUFFER, errbuf);
-    curl_easy_setopt(nc, CURLOPT_WRITEDATA, m);
-    curl_easy_setopt(nc, CURLOPT_XFERINFODATA, (void *)&nc_dl);
-    u64 t0 = gettime();
-    xfer_tmo = (tmo_ms + 999) / 1000; last_rx_t = xfer_t0 = t0; cur_pool = 2;
-    nc_dl = t0 + millisecs_to_ticks(tmo_ms); hc_dl = 0;
-    xfer_deadline = nc_dl;
-    curl_multi_add_handle(mh, nc);
-    int running = 1, hedged = 0, done1 = 0, done2 = 0, ok1 = 0, ok2 = 0;
-    long c1 = 0, c2 = 0; CURLcode r1 = CURLE_OK, r2 = CURLE_OK;
-    while (!abort_req) {
-        curl_multi_perform(mh, &running);
-        CURLMsg *msg; int q;
-        while ((msg = curl_multi_info_read(mh, &q))) {
-            if (msg->msg != CURLMSG_DONE) continue;
-            long code = 0; curl_easy_getinfo(msg->easy_handle, CURLINFO_RESPONSE_CODE, &code);
-            if (msg->easy_handle == nc) { done1 = 1; r1 = msg->data.result; c1 = code; ok1 = r1 == CURLE_OK && code >= 200 && code < 300 && m->n; }
-            else { done2 = 1; r2 = msg->data.result; c2 = code; ok2 = r2 == CURLE_OK && code >= 200 && code < 300 && m2.n; }
-        }
-        if (ok1 || ok2) break;
-        if (done1 && (!hedged || done2)) break;
-        if (hedged && done2 && !done1 && !running) break;
-        u64 now = gettime();
-        if (!hedged && !done1 && ticks_to_millisecs(now - t0) >= (u32)hedge_ms) {
-            m2.max = 2 * 1024 * 1024; m2.pool = 0; m2.h = hc;
-            curl_easy_setopt(hc, CURLOPT_TIMEOUT_MS, HEDGE_TMO_MS);
-            curl_easy_setopt(hc, CURLOPT_URL, rurl);
-            curl_easy_setopt(hc, CURLOPT_WRITEDATA, &m2);
-            hc_dl = now + millisecs_to_ticks(HEDGE_TMO_MS);
-            if (hc_dl > nc_dl) xfer_deadline = hc_dl;   /* el vigilante corta los sockets de la lista recien pasado el mayor de los topes */
-            curl_multi_add_handle(mh, hc);
-            hedged = 1; hedge_n++;
-            dlog("hls: lista doble: segunda conexion a los %u ms | audio %d blq", (unsigned)ticks_to_millisecs(now - t0), full_blocks());
-            continue;
-        }
-        curl_multi_wait(mh, NULL, 0, 20, NULL);
+    if (hc && th_hedge == LWP_THREAD_NULL) {
+        hg_quit = 0; hg_state = 0;
+        if (LWP_CreateThread(&th_hedge, hedge_body, NULL, NULL, 128 * 1024, 71) < 0) th_hedge = LWP_THREAD_NULL;
     }
-    curl_multi_remove_handle(mh, nc);
-    if (hedged) curl_multi_remove_handle(mh, hc);
-    curl_multi_cleanup(mh);   /* cierra las conexiones que quedaron en el pool de este multi (en la Wii los sockets son pocos) */
-    curl_easy_setopt(nc, CURLOPT_XFERINFODATA, (void *)NULL);
-    xfer_t0 = 0; xfer_deadline = 0; nc_dl = 0; hc_dl = 0; cur_pool = -1;
-    lst_buf = m->d; lst_cap = m->cap;
-    char *eu = NULL;
+    if (!hc || th_hedge == LWP_THREAD_NULL || hg_state != 0) return fetch_x(lurl, m, 2 * 1024 * 1024, tmo_ms, 2);   /* la segunda todavia ocupada: como antes */
+    snprintf(hg_url, sizeof hg_url, "%s", rurl);
+    hg_ok = 0; hg_cancel = 0; hg_t0 = gettime(); hg_at = hg_t0 + millisecs_to_ticks(hedge_ms);
+    hg_state = 1;
+    int ok1 = fetch_x(lurl, m, 2 * 1024 * 1024, tmo_ms, 2);
+    int keep_code = last_code, keep_curl = last_curl;
     if (ok1) {
-        curl_easy_getinfo(nc, CURLINFO_EFFECTIVE_URL, &eu);
-        snprintf(eff_url, sizeof(eff_url), "%.4000s", eu ? eu : lurl);
-        last_code = c1; last_curl = 0; free(m2.d);
-        if (hedged) dlog("hls: lista doble: gano la primera conexion en %u ms", (unsigned)ticks_to_millisecs(gettime() - t0));
-        if (pstate != TP_ERROR) perr[0] = 0;
+        hg_cancel = 1;   /* gano la primera: la segunda (si salio) se abandona */
+        if (hg_state == 2) { int fd = hg_fd; if (fd >= 0) guard_kill_fd(fd); }
+        u64 w0 = gettime();
+        while ((hg_state == 1 || hg_state == 2) && ticks_to_millisecs(gettime() - w0) < 300) usleep(2000);
+        if (hg_state == 3) { free(hg_m.d); memset(&hg_m, 0, sizeof hg_m); hg_state = 0; }
+        if (hedge_n && ticks_to_millisecs(gettime() - hg_t0) > (u32)hedge_ms) dlog("hls: lista doble: gano la primera conexion en %u ms", (unsigned)ticks_to_millisecs(gettime() - hg_t0));
         return 1;
     }
-    if (ok2) {
-        if (m->cap < m2.n + 1) { unsigned char *nd = realloc(m->d, m2.n + 4096); if (!nd) { free(m2.d); m->d = NULL; m->n = 0; return 0; } m->d = nd; m->cap = m2.n + 4096; lst_buf = m->d; lst_cap = m->cap; }
-        memcpy(m->d, m2.d, m2.n); m->d[m2.n] = 0; m->n = m2.n; free(m2.d);
-        curl_easy_getinfo(hc, CURLINFO_EFFECTIVE_URL, &eu);
+    /* la primera fallo (o la corto la segunda al ganar) */
+    if (hg_state == 1) { hg_cancel = 1; while (hg_state == 1) usleep(2000); }   /* fallo antes de que saliera la segunda: reintento normal */
+    while (hg_state == 2 && !abort_req) usleep(2000);   /* tope propio 1,5 s (+ vigilante) */
+    if (hg_state == 3 && hg_ok && !abort_req) {
+        if (!m->d || m->cap < hg_m.n + 1) {
+            unsigned char *nd = realloc(m->d ? m->d : lst_buf, hg_m.n + 4096);
+            if (!nd) { free(hg_m.d); memset(&hg_m, 0, sizeof hg_m); hg_state = 0; return 0; }
+            m->d = nd; m->cap = hg_m.n + 4096;
+        }
+        memcpy(m->d, hg_m.d, hg_m.n); m->d[hg_m.n] = 0; m->n = hg_m.n;
+        lst_buf = m->d; lst_cap = m->cap;
+        char *eu = NULL; curl_easy_getinfo(hc, CURLINFO_EFFECTIVE_URL, &eu);
         snprintf(eff_url, sizeof(eff_url), "%.4000s", eu ? eu : rurl);
-        last_code = c2; last_curl = 0; hedge_won++;
-        dlog("hls: lista doble: gano la segunda conexion en %u ms (la primera %s)", (unsigned)ticks_to_millisecs(gettime() - t0), done1 ? "fallo" : "seguia colgada");
+        last_code = hg_code; last_curl = 0; hedge_won++;
+        free(hg_m.d); memset(&hg_m, 0, sizeof hg_m); hg_state = 0;
         if (pstate != TP_ERROR) perr[0] = 0;
         return 1;
     }
-    free(m2.d);
-    last_code = done1 ? c1 : c2; last_curl = done1 ? (int)r1 : abort_req ? (int)CURLE_ABORTED_BY_CALLBACK : (int)r2;
-    if (!abort_req) {
-        snprintf(perr, sizeof(perr), "Red: %s %s", curl_easy_strerror((CURLcode)last_curl), errbuf);
-        dlog("red: fallo lista%s curl=%d/%d http=%ld/%ld", hedged ? " doble" : "", (int)r1, (int)r2, c1, c2);
-    }
-    m->d = NULL; m->n = 0;
+    if (hg_state == 3) { free(hg_m.d); memset(&hg_m, 0, sizeof hg_m); hg_state = 0; }
+    last_code = keep_code; last_curl = keep_curl;
     return 0;
 }
    /* el buffer de la lista es fijo (lst_buf): no se libera */
@@ -1131,7 +1155,7 @@ static void *net_thread_body(void *arg) {
         curl_easy_setopt(nc, CURLOPT_RANGE, NULL);
         playlist_complete = 1; net_eof = 1;
         curl_easy_cleanup(nc); nc = NULL;
-        if (hc) { curl_easy_cleanup(hc); hc = NULL; }
+        hedge_stop();
         return NULL;
     }
     if (!open_master(purl, url, sizeof(url))) {
@@ -1175,10 +1199,10 @@ static void *net_thread_body(void *arg) {
         u64 lt0 = gettime();
         list_fails_now = fails;
         int lok;
-        {   /* r22: reintento con menos audio del que dura su timeout (+0,4 s): lista doble (ver fetch_list_h) */
+        {   /* r22: reintento que, si tambien se colgara, dejaria menos de 1,5 s de audio: lista doble (ver fetch_list_h) */
             long ltmo = list_tmo_live(), ams = has_audio ? (long)(full_blocks() * (BLKFR * 1000L / 48000)) : 99999L;
-            if (!vod_mode && fails > 0 && has_audio && voice_on && ams < ltmo + 400) {
-                long hms = ams - 400; if (hms < 250) hms = 250; if (hms > 800) hms = 800;
+            if (!vod_mode && fails > 0 && has_audio && voice_on && ams < ltmo + 1500) {
+                long hms = ams / 4; if (hms < 250) hms = 250; if (hms > 800) hms = 800;
                 lok = fetch_list_h(lurl, url, &m, ltmo, hms);
             } else lok = fetch_list(lurl, &m);
         }
@@ -1197,7 +1221,11 @@ static void *net_thread_body(void *arg) {
             }
             /* r19: en vivo el primer reintento sale enseguida (100 ms); despues 1 s como antes */
             if (!vod_mode) dlog("hls: lista fallo en %u ms (curl %d http %ld, seguidos %d) | audio %d blq vq %d sq %d", (unsigned)ticks_to_millisecs(gettime() - lt0), last_curl, last_code, fails, full_blocks(), vq_count(), sq_count);
-            if (!vod_mode && fails <= 2) usleep(20000); else net_sleep_ms(1000);   /* r20: el primer reintento sale ya (antes 100 ms) */
+            /* r22: con el audio por secarse (< 2 s) el 4to reintento en adelante espera 250 ms (antes 1 s: en r22-H0 ese segundo
+               era parte del corte); cada intento colgado ya dura >= 1,3 s, asi que no hay tormenta */
+            if (!vod_mode && fails <= 2) usleep(20000);
+            else if (!vod_mode && has_audio && full_blocks() < 47) net_sleep_ms(250);
+            else net_sleep_ms(1000);   /* r20: el primer reintento sale ya (antes 100 ms) */
             continue;
         }
 #ifdef HOME_DEMO
@@ -1418,7 +1446,7 @@ static void *net_thread_body(void *arg) {
     free(last_init);
     free(lst_buf); lst_buf = NULL; lst_cap = 0;
     curl_easy_cleanup(nc); nc = NULL;
-    if (hc) { curl_easy_cleanup(hc); hc = NULL; }
+    hedge_stop();
     return NULL;
 fail:
     if (!abort_req) { pstate = TP_ERROR; if (!perr[0]) snprintf(perr, sizeof(perr), T("No se pudo abrir la transmisión.")); }
@@ -1426,7 +1454,7 @@ fail:
     free(last_init);
     free(lst_buf); lst_buf = NULL; lst_cap = 0;
     curl_easy_cleanup(nc); nc = NULL;
-    if (hc) { curl_easy_cleanup(hc); hc = NULL; }
+    hedge_stop();
     return NULL;
 }
 
@@ -1887,6 +1915,10 @@ static void wd_socks(u64 now) {   /* r21: la parte del vigilante que corta socke
             { u64 x0 = xfer_t0; dlog("VIGILANTE: lista en vivo sin respuesta en %u ms; corto %d socket(s)", (unsigned)(x0 && now > x0 ? ticks_to_millisecs(now - x0) : 0), n); }
             xfer_deadline = 0;
         }
+    }
+    {   /* r22: la segunda conexion de la lista doble pasada de su tope (1,5 s) sin que curl vuelva */
+        u64 dl = hc_dl;
+        if (dl && now > dl && ticks_to_millisecs(now - dl) > 60) { int fd = hg_fd; if (fd >= 0) guard_kill_fd(fd); dlog("VIGILANTE: lista doble: la segunda conexion sin respuesta; corto su socket"); hc_dl = 0; }
     }
     if (xfer_seg_live && th_net != LWP_THREAD_NULL && !net_done) {   /* r19: segmento en vivo sin datos y curl sin volver */
         u64 rx = last_rx_t;
