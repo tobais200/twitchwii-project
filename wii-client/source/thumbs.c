@@ -90,13 +90,14 @@ static volatile int paused = 0, gen = 0, burst = 0;
 #ifndef EMO_PRIO_LAG
 #define EMO_PRIO_LAG 48
 #endif
-static volatile int vlag = 0; static u32 vlag_n = 0, vlag_ms_max = 0;
+static volatile int vlag = 0; static u32 vlag_n = 0, vlag_ms_max = 0; static u64 vlag_t0 = 0, vlag_cool = 0;
 static int burst_prio(void) {
     if (!(tp_state() == TP_PLAYING && tp_has_video())) { vlag = 0; return 58; }
     int l = tp_video_lag_ms();
     if ((u32)l > vlag_ms_max) vlag_ms_max = l;
-    if (vlag) { if (l < 400) vlag = 0; }
-    else if (l > 1000) { vlag = 1; vlag_n++; }
+    u64 now = gettime();
+    if (vlag) { if (l < 400 || ticks_to_millisecs(now - vlag_t0) > 2000) { vlag = 0; vlag_cool = now + millisecs_to_ticks(1500); } }   /* tope de 2 s por tanda y 1,5 s de descanso: la pagina nunca va a menos de ~57% de la velocidad */
+    else if (l > 1000 && now >= vlag_cool) { vlag = 1; vlag_n++; vlag_t0 = now; }
     return vlag ? EMO_PRIO_LAG : EMO_PRIO_VIDEO;
 }
 static u32 tick = 0, seqn = 0;
