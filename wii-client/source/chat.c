@@ -145,6 +145,7 @@ void chat_stop(void) {
     pending_start = 0;
     if (th != LWP_THREAD_NULL) {
         run = 0; u64 t0 = gettime(); int killed = 0; guard_where("chat_stop");
+        LWP_SetThreadPriority(th, 60);   /* r19: el hilo (44) ve run = 0 enseguida aunque el video o las miniaturas sigan con la CPU (la salida esperaba hasta ~1 s) */
         while (!th_done) {
             u32 ms = ticks_to_millisecs(gettime() - t0);
             if (ms > 1500 && !killed) { killed = 1; int n = guard_kill_socks(th); dlog("chat: el hilo no termina en 1,5 s; corto %d socket(s)", n); }

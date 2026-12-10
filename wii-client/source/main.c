@@ -1748,6 +1748,12 @@ static u32 demo_tick(void) {
         else if (!strcmp(c, "emotes")) { extern int demo_emote_grid(const char *); demo_emote_grid(dg[idg].a); }   /* v1.6 (prueba): abre el selector de emotes del canal */
         else if (!strcmp(c, "salir")) quit = 1;   /* v1.6 (prueba): sale como con HOME */
         else if (!strcmp(c, "buscar")) tp_seek(atof(a));   /* v1.6 (prueba): salta a S segundos del VOD */
+        /* r19 (prueba): "chip N" = lo mismo que tocar el chip N de En vivo (0 = Todo); "mas" = Mostrar mas; ambos dejan la lista en el log */
+        else if (!strcmp(c, "chip") || !strcmp(c, "mas")) {
+            if (c[0] == 'c') { cat_sel = dg[idg].x; sel = 0; scroll_t = 0; rebuild_filter(); } else load_live(0);
+            dlog("guion: %s -> chip %d '%s' (ncats %d) | lista %d visibles %d ocultos %d | mas %d | %s %s %s ... %s", c, cat_sel, cat_sel > 0 && cat_sel <= ncats ? cats[cat_sel - 1] : "Todo", ncats, live.n, nflt, nhidden, grid_more(),
+                 nflt > 0 ? live.v[flt[0]].slug : "-", nflt > 1 ? live.v[flt[1]].slug : "-", nflt > 2 ? live.v[flt[2]].slug : "-", nflt > 0 ? live.v[flt[nflt - 1]].slug : "-");
+        }
         /* prueba de guardado (NAND): "unavez" = solo en el primer arranque se cambian aspecto/idiomas/favorito */
         else if (!strcmp(c, "unavez")) { char b[8]; demo_ro = sh_cfg_read("prueba.txt", b, sizeof b); if (!demo_ro) sh_cfg_write("prueba.txt", "1"); }
         else if (demo_ro && (!strcmp(c, "aspecto") || !strcmp(c, "uilang") || !strcmp(c, "lang") || !strcmp(c, "fav"))) ;
@@ -1924,7 +1930,8 @@ int main(int argc, char **argv) {
             guard_where("watch: tp_picture");
             curpic = tp_picture();
 #ifdef HOME_DEMO
-            { static u64 pl = 0; if (!pl) pl = gettime(); if (ticks_to_millisecs(gettime() - pl) >= 5000) { char ps[600]; extern void tp_pstat(char *, int); pl = gettime(); tp_pstat(ps, sizeof ps); { char gl[200]; extern int guard_long(char *, int); guard_long(gl, sizeof gl); dlog("tirones: %s | tramos>40ms del bucle: %s", ps, gl); } } }
+            { static u64 pl = 0; if (!pl) pl = gettime(); if (ticks_to_millisecs(gettime() - pl) >= 5000) { char ps[600]; extern void tp_pstat(char *, int); pl = gettime(); tp_pstat(ps, sizeof ps); { char gl[200]; extern int guard_long(char *, int); guard_long(gl, sizeof gl); dlog("tirones: %s | tramos>40ms del bucle: %s", ps, gl); }
+              { char tm[300], vm[200]; extern void tp_memstat(char *, int); thumbs_mem(tm, sizeof tm); tp_memstat(vm, sizeof vm); dlog("memoria: %s | %s", vm, tm); } } }
 #endif
             guard_where("watch: dibujo");
             int wrote = watch_frame(d != 0 || seek_drag || (in_ptr.held & WPAD_BUTTON_A), wmoved);
@@ -2245,18 +2252,27 @@ int main(int argc, char **argv) {
     /* HOME / Salir: primero se muestra T("Saliendo...") (antes se detenia todo antes de dibujar y, con las
      * miniaturas de Categorias bajando, el cierre podia quedar colgado con el cuadro a medias); despues se
      * cortan los pedidos de red, se frenan los hilos de miniaturas y la pantalla se deja en negro. */
+    u64 ex_t0 = gettime();
+    dlog("salida: pedida (video %d)", playing);
     gfx_clear(C_BG);
     ui_logo(SCR_W / 2 - 24, 180, 48);
     gfx_text_c(&font_bold, SCR_W / 2, 250, T("Saliendo..."), C_DIM);
     gfx_present();
     guard_exiting();            /* v1.6: si la salida no termina en 6 s, el vigilante sale por la fuerza */
+    thumbs_quiesce();           /* r19: ninguna descarga nueva despues del corte de sockets */
     guard_kill_socks(LWP_THREAD_NULL);
-    poll_stop(); chat_stop();
+    u32 ex_a = (u32)ticks_to_millisecs(gettime() - ex_t0);
+    /* r19: primero el video (antes iba despues del chat): con el decodificador corriendo, el hilo del chat (prioridad 44) casi no
+       tenia CPU para ver que tenia que terminar y chat_stop esperaba hasta ~1 s */
     tp_shutdown(); playing = 0;     /* v1.6: parada acotada del video (el join sin limite podia colgar la salida) */
+    u32 ex_b = (u32)ticks_to_millisecs(gettime() - ex_t0);
+    poll_stop(); chat_stop();
+    u32 ex_c = (u32)ticks_to_millisecs(gettime() - ex_t0);
     thumbs_shutdown();
     ASND_End();
-    dlog("salida");
+    dlog("salida (%u ms: pantalla %u, video %u, chat/encuestas %u, miniaturas %u)", (u32)ticks_to_millisecs(gettime() - ex_t0), ex_a, ex_b - ex_a, ex_c - ex_b, (u32)ticks_to_millisecs(gettime() - ex_t0) - ex_c);
     input_shutdown();
+    dlog("salida: entrada apagada a los %u ms", (u32)ticks_to_millisecs(gettime() - ex_t0));
     dlog_close();
     if (atlog) { fclose(atlog); atlog = NULL; }
     if (fat_ok) { fatUnmount("sd:"); fatUnmount("usb:"); }   /* v1.6: vaciar la cache FAT antes de volver */
