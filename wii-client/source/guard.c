@@ -56,6 +56,14 @@ void guard_sock_del(int fd) {
     for (int i = 0; i < GSOCK; i++) if (gs_fd[i] == fd) { gs_fd[i] = -1; gs_own[i] = LWP_THREAD_NULL; gs_dead[i] = 0; }
     _CPU_ISR_Restore(l);
 }
+/* r20: corta un solo socket registrado (el de la lista en vivo colgada); 1 si lo corto */
+int guard_kill_fd(int fd) {
+    int n = 0;
+    if (fd < 0) return 0;
+    for (int i = 0; i < GSOCK; i++) if (gs_fd[i] == fd && !gs_dead[i]) { gs_dead[i] = 1; shutdown(fd, SHUT_RDWR); n = 1; break; }
+    g_kills += n;
+    return n;
+}
 /* owner == LWP_THREAD_NULL: todos */
 int guard_kill_socks(lwp_t owner) {
     int n = 0;

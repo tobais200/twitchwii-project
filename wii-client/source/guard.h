@@ -11,6 +11,7 @@ void guard_curl(void *curl);           /* sockets de curl registrados + latido e
 void guard_sock_add(int fd);
 void guard_sock_del(int fd);
 int  guard_kill_socks(lwp_t owner);    /* LWP_THREAD_NULL = todos */
+int  guard_kill_fd(int fd);            /* r20: un solo socket registrado */
 void guard_test_hang(int on);          /* solo con -DGUARD_TEST */
 u32  guard_stall_count(void);
 #endif

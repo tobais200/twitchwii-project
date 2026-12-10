@@ -214,6 +214,7 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
     for (i = 0; i < n; i++) if (it[i].group < 8) cnt[it[i].group]++;
     if (grp >= ng || !cnt[grp]) for (grp = 0; grp < ng && !cnt[grp]; grp++) ;
     if (grp >= ng) return -1;
+    ui_overlay_enter();   /* r20: el selector tapa el video: sus descartes no cuentan para congelar los emotes animados del chat */
     { int k; for (k = 0; k < 2; k++) { in_poll(); VIDEO_WaitVSync(); } }
     thumbs_emote_burst(1);
     /* v1.6 r19 (como KickWii R2): cada cuadro redibujaba TODO (fondo, panel y 50 celdas) y el hilo principal (64) se quedaba con
@@ -328,5 +329,6 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
     thumbs_emote_burst(0);
     dlog("emotes: selector abierto %u ms: %u cuadros dibujados, %u sin cambios (omitidos)", (unsigned)ticks_to_millisecs(gettime() - fr_t0), fr_draw, fr_skip);
     { int k; for (k = 0; k < 2; k++) { in_poll(); VIDEO_WaitVSync(); } }
+    ui_overlay_leave();
     return res;
 }
