@@ -188,10 +188,18 @@ static int cur_pic = -1;
 static double anchor_pts = 0; static u64 anchor_t = 0; static int anchor_ok = 0;
 
 /* ================================================================== DSP */
+static int full_blocks(void);
+#define RESUME_BLK 46
 static void voice_cb(s32 v) {
     int k = play_next;
     (void)v;
     if (!voice_on) return;
+    /* v1.6: tras quedarse sin audio no se retoma con el primer bloque que llegue (eso volvia a secarse enseguida, un
+       tiron por segmento): se espera el colchon de RESUME_BLK o, si el origen no entrega, 4 s con al menos 8 bloques */
+    if (starved) {
+        int fb = full_blocks();
+        if (fb < RESUME_BLK && !(fb >= 8 && ticks_to_millisecs(gettime() - starve_t) > 4000)) return;
+    }
     if (blk_state[k] == B_FULL) {
         if (ASND_AddVoice(0, blk[k], BLKBYTES) == SND_OK) {
             int prev = (k + NBLK - 1) % NBLK, done = (k + NBLK - 2) % NBLK;
@@ -282,7 +290,6 @@ void tp_init(void) {
 /* v1.6: tras quedarse sin audio, antes se reanudaba con 8 bloques (0,34 s) y, como el siguiente segmento tarda ~2 s en
    llegar, el audio volvia a secarse en cada segmento (un tiron cada ~2 s para siempre). Ahora se reanuda con ~2 s de
    colchon (RESUME_BLK) o, si el origen no entrega, a los 4 s con lo que haya. Solo corre en el hilo de demux. */
-#define RESUME_BLK 46
 static void audio_resume_check(void) {
     if (!voice_on || !starved) return;
     int fb = full_blocks();
