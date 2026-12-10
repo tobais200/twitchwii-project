@@ -157,6 +157,7 @@ static volatile const char *dbg_dmx = "", *dbg_net = "", *dbg_vid = "";
 #define DWS(v) "-"
 #endif
 static volatile double vshown_pts = 0; static volatile int vshown_ok = 0;   /* v1.6: PTS del ultimo cuadro mostrado (chat de VOD) */
+static volatile double vdec_pts = -1;   /* r22: PTS del ultimo paquete de video que tomo el decodificador (para tp_video_lag_ms) */
 static volatile u64 tl_jump_t = 0;   /* v1.6: ultimo salto de linea de tiempo (anuncio/empalme): no medir la CPU justo despues */
 static volatile int wait_pic = 0;   /* abriendo / buscando: todavia no se mostro un cuadro nuevo */
 static u64 wait_t = 0;               /* cuando empezo esa espera */
@@ -1767,6 +1768,7 @@ static void *vid_thread_body(void *arg) {
         double ppts = pk->pts != AV_NOPTS_VALUE ? pk->pts * av_q2d(vtb) : (pk->dts != AV_NOPTS_VALUE ? pk->dts * av_q2d(vtb) : -1);
         double lag = (valid && ppts >= 0) ? clock - ppts : 0;
         int key = (pk->flags & AV_PKT_FLAG_KEY) != 0;
+        if (ppts >= 0) vdec_pts = ppts;
         if (lag < -10 || (lag > 10 && !vod_mode)) lag = 0;      /* r21: en VOD no hay saltos de linea de tiempo: un paquete muy atrasado se descarta; discontinuidad (v1.6: antes 30 s; un salto de 29 s de un anuncio descartaba todos los cuadros no clave): no descartar */
         /* v1.3: sin filtro de desbloqueo tambien en 360p/270p (antes solo > 640x368): es ~20-30% del
            tiempo de decodificacion H.264 por software; a esta resolucion apenas se nota. 160p lo conserva. */
@@ -2151,6 +2153,16 @@ void tp_set_volume(int v) {
 }
 int tp_volume(void) { return volume; }
 int tp_has_video(void) { return has_video; }
+/* r22 (Ronda 25 nota 3): atraso del decodificador = reloj - PTS del ultimo paquete que tomo. Si el hilo de video se queda sin CPU (p. ej.
+   las descargas del selector de emotes a prioridad 58) el PTS deja de avanzar y el atraso crece aunque no decodifique nada. */
+int tp_video_lag_ms(void) {
+    if (!has_video || paused || pstate != TP_PLAYING) return 0;
+    double p = vdec_pts; int v = 0; double c = tp_clock(&v);
+    if (!v || p < 0) return 0;
+    double l = c - p;
+    if (l < 0 || l > 10) return 0;   /* salto de linea de tiempo (anuncio/empalme) */
+    return (int)(l * 1000);
+}
 int tp_has_audio(void) { return has_audio; }
 int tp_vmode(void) { return cur_vmode; }
 const char *tp_mode_text(void) {

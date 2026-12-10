@@ -314,6 +314,7 @@ void  tp_set_volume(int v);
 int   tp_volume(void);
 const tv_pic_t *tp_picture(void);
 int   tp_has_video(void);
+int   tp_video_lag_ms(void);   /* r22: cuanto va atrasado el decodificador de video respecto del reloj (0 si no aplica) */
 int   tp_has_audio(void);
 int   tp_vmode(void);
 const char *tp_mode_text(void);
