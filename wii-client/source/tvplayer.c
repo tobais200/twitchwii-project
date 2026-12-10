@@ -47,7 +47,7 @@
 #include "dlog.h"
 
 /* ------------------------------------------------------------------ audio */
-#define NBLK      64
+#define NBLK      128                     /* v1.6: 5,5 s de audio (el anillo esta en MEM2); antes 64 (2,7 s) */
 #define BLKFR     2048                    /* 42.7 ms por bloque */
 #define BLKBYTES  (BLKFR * 4)
 #define START_BLK 20                      /* ~0.85 s antes de empezar */
@@ -198,6 +198,19 @@ static double anchor_pts = 0; static u64 anchor_t = 0; static int anchor_ok = 0;
 /* ================================================================== DSP */
 static int full_blocks(void);
 #define RESUME_BLK 46
+#define RESUME_BLK_BIG 96                 /* ~4 s: se usa cuando el audio se seca por segunda vez en 90 s */
+static int resume_need = RESUME_BLK;
+static u64 starve_hist[3]; static int starve_hi = 0;
+/* v1.6: en vivo pegado al borde (despues de un anuncio, o con un canal de mucho movimiento) el siguiente segmento llega "justo": con
+   ~2 s de colchon el audio se secaba cada 15-25 s (parones de 0,7 s con la cola de video en 0). La primera vez se reanuda como siempre
+   (46 bloques); si se vuelve a secar dentro de 90 s se reconstruye un colchon de ~4 s (2 segmentos) antes de reanudar. */
+static void starve_note(void) {
+    u64 now = gettime(); int i, n = 0;
+    for (i = 0; i < 3; i++) if (starve_hist[i] && ticks_to_millisecs(now - starve_hist[i]) < 90000) n++;
+    starve_hist[starve_hi] = now; starve_hi = (starve_hi + 1) % 3;
+    resume_need = n >= 1 ? RESUME_BLK_BIG : RESUME_BLK;
+}
+#define RESUME_TIMEOUT_MS() (resume_need > RESUME_BLK ? 7000 : 4000)
 static void voice_cb(s32 v) {
     int k = play_next;
     (void)v;
@@ -206,7 +219,7 @@ static void voice_cb(s32 v) {
        tiron por segmento): se espera el colchon de RESUME_BLK o, si el origen no entrega, 4 s con al menos 8 bloques */
     if (starved) {
         int fb = full_blocks();
-        if (fb < RESUME_BLK && !(fb >= 8 && ticks_to_millisecs(gettime() - starve_t) > 4000)) return;
+        if (fb < resume_need && !(fb >= 8 && ticks_to_millisecs(gettime() - starve_t) > RESUME_TIMEOUT_MS())) return;
     }
     if (blk_state[k] == B_FULL) {
         if (ASND_AddVoice(0, blk[k], BLKBYTES) == SND_OK) {
@@ -222,7 +235,7 @@ static void voice_cb(s32 v) {
 #ifdef HOME_DEMO
         if (!starved) ps_starve++;
 #endif
-        if (!starved) starve_t = gettime();
+        if (!starved) { starve_t = gettime(); starve_note(); }
         starved = 1;
     }
 }
@@ -244,6 +257,7 @@ static void voice_reset(void) {
     ASND_StopVoice(0);
     for (i = 0; i < NBLK; i++) blk_state[i] = B_FREE;
     play_next = 0; wr_blk = 0; wr_fill = 0; starved = 0; clk_valid = 0; alevel = 0;
+    memset(starve_hist, 0, sizeof starve_hist); starve_hi = 0; resume_need = RESUME_BLK;
 }
 
 static int full_blocks(void) {
@@ -305,8 +319,11 @@ void tp_init(void) {
 static void audio_resume_check(void) {
     if (!voice_on || !starved) return;
     int fb = full_blocks();
-    if (fb >= RESUME_BLK || (fb >= 8 && ticks_to_millisecs(gettime() - starve_t) > 4000)) {
+    if (fb >= resume_need || (fb >= 8 && ticks_to_millisecs(gettime() - starve_t) > RESUME_TIMEOUT_MS())) {
         int i2;
+#ifdef HOME_DEMO
+        dlog("audio: se reanuda con %d bloques (objetivo %d) tras %u ms sin audio", fb, resume_need, (unsigned)ticks_to_millisecs(gettime() - starve_t));
+#endif
         ASND_StopVoice(0);
         for (i2 = 0; i2 < NBLK; i2++) if (blk_state[i2] == B_QUEUED) blk_state[i2] = B_FREE;
         while (blk_state[play_next] != B_FULL) play_next = (play_next + 1) % NBLK;
@@ -859,7 +876,7 @@ static void *net_thread_body(void *arg) {
             /* v1.6: en vivo, con TARGETDURATION 6 (anuncios intercalados, canales con segmentos largos) se esperaba 3 s entre listas y un
                segmento nuevo se levantaba hasta 3 s tarde: justo en el borde en vivo (fin de un anuncio) eso era el corte. Ahora 1 s, y
                0,25 s cuando el audio ya se esta quedando sin colchon. */
-            if (!vod_mode) { wait = 1000; if (starved || full_blocks() < 24) wait = 250; }
+            if (!vod_mode) { wait = (next_seq >= 0 && seq0 + nseg - next_seq <= 1) ? 500 : 1000; if (starved || full_blocks() < 24) wait = 250; }
             for (k = 0; k < wait / 50 && !abort_req; k++) usleep(50000);
         }
     }

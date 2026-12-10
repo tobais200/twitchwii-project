@@ -359,11 +359,28 @@ static int image_progress(void *v, curl_off_t a, curl_off_t b, curl_off_t c, cur
     prog_t *p = (prog_t *)v;
     return (paused && !p->emote) || p->epoch != gen;
 }
+/* v1.6: sesiones TLS compartidas entre los hilos de descarga (curl share). Cada hilo tiene su conexion, pero las nuevas (los hilos extra del
+   selector de emotes, o una reconexion) retoman la sesion ya negociada con el CDN en vez de repetir el handshake completo (cadena de
+   certificados + intercambio de claves en el CPU de la Wii). */
+static CURLSH *tls_share = NULL;
+static mutex_t tls_share_mtx;
+static volatile int net_ok_once = 0;   /* ya hubo una descarga HTTPS completa: la sesion TLS esta guardada */
+static void ts_lock(CURL *h, curl_lock_data d, curl_lock_access a, void *u) { (void)h; (void)d; (void)a; (void)u; LWP_MutexLock(tls_share_mtx); }
+static void ts_unlock(CURL *h, curl_lock_data d, void *u) { (void)h; (void)d; (void)u; LWP_MutexUnlock(tls_share_mtx); }
+static void tls_share_init(void) {
+    LWP_MutexInit(&tls_share_mtx, true);
+    tls_share = curl_share_init();
+    if (!tls_share) return;
+    curl_share_setopt(tls_share, CURLSHOPT_LOCKFUNC, ts_lock);
+    curl_share_setopt(tls_share, CURLSHOPT_UNLOCKFUNC, ts_unlock);
+    curl_share_setopt(tls_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+}
 static int net_get(worker_t *w, const char *url, int epoch, int emote, long *code_out) {
     char eb[CURL_ERROR_SIZE]; long code = 0; prog_t pr = { epoch, emote };
     if (!w->c) {
         w->c = curl_easy_init();
         if (!w->c) return 0;
+        if (tls_share) curl_easy_setopt(w->c, CURLOPT_SHARE, tls_share);
     }
     CURL *c = w->c;
     sh_curl_common(c, eb);
@@ -394,6 +411,7 @@ static int net_get(worker_t *w, const char *url, int epoch, int emote, long *cod
     TLOG("w%d net http=%ld curl=%d bytes=%d newconn=%ld tcp=%.0fms tls=%.0fms total=%.0fms %s", w->id, code, res, w->n, nc, tc * 1000, ta * 1000, tt * 1000, url);
 #endif
     if (res != CURLE_OK) { curl_easy_cleanup(w->c); w->c = NULL; }   /* conexion rota: empezar limpio */
+    if (res == CURLE_OK && code == 200) net_ok_once = 1;
     return res == CURLE_OK && code == 200 && w->n >= 8;
 }
 static int decode_buf(const unsigned char *buf, int n, kimg_t *out) {
@@ -503,7 +521,7 @@ static void *thread(void *a) {
             if (s->state != S_WANT) continue;
             if (paused && !(s->emote && (w->id == 0 || s->emote == 2))) continue;   /* durante el video solo emotes (los del selector, en paralelo) */
             if (s->emote == 1 && w->id != 0 && !paused) continue;   /* emotes del chat: siempre en un solo hilo */
-            if (w->id >= NWORK_BASE && (s->emote != 2 || !burst)) continue;   /* v1.6: los hilos extra solo bajan emotes del selector */
+            if (w->id >= NWORK_BASE && (s->emote != 2 || !burst || !net_ok_once)) continue;   /* v1.6: los hilos extra solo bajan emotes del selector */
             if (pick < 0 || s->used > slots[pick].used || (s->used == slots[pick].used && s->seq < slots[pick].seq)) pick = i;
         }
         if (pick >= 0) {
@@ -574,6 +592,7 @@ void thumbs_flush(void);
 
 void thumbs_init(void) {
     memset(slots, 0, sizeof(slots));
+    tls_share_init();
     LWP_MutexInit(&mtx, false);
     LWP_MutexInit(&dmtx, false);
 #if defined(IMGTRACE) || defined(IMGBENCH)
