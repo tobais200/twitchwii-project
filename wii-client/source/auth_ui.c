@@ -89,13 +89,14 @@ static void tw_load(const char*channel){
  sui_busy_end();
 }
 static int kb_emote(char*out,int cap){
+ thumbs_emote_burst(1);   /* v1.6: abre ya las conexiones de descarga mientras baja el catalogo de emotes */
  if(!tw_n||strcmp(tw_chan,kb_chan_tw))tw_load(kb_chan_tw);
  tw_seen();
- if(!tw_n){sui_message(T("Emotes"),T("No se pudieron cargar emotes y todavía no apareció ninguno en el chat."));return 0;}
+ if(!tw_n){thumbs_emote_burst(0);sui_message(T("Emotes"),T("No se pudieron cargar emotes y todavía no apareció ninguno en el chat."));return 0;}
  /* bloqueados al final de su grupo */
  static emo_item_t sorted[TW_NEM];int n=0;for(int pass=0;pass<2;pass++)for(int i=0;i<tw_n;i++)if(tw_em[i].locked==pass)sorted[n++]=tw_em[i];
  const char*const groups[3]={T("Canal"),T("Globales"),T("Vistos")};static int sel=0;char title[96];snprintf(title,sizeof(title),T("Emotes - #%s"),tw_chan);
- int k=emote_grid(title,sorted,n,groups,3,&sel);if(k<0)return 0;
+ int k=emote_grid(title,sorted,n,groups,3,&sel);thumbs_emote_burst(0);if(k<0)return 0;
  snprintf(out,cap,"%s",sorted[k].name);
  return 1;}
 #ifdef HOME_DEMO

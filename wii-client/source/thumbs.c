@@ -69,7 +69,7 @@ typedef struct {
     kimg_t img;
     kanim_t *anim; int anim_want, anim_st; u32 anim_used, anim_retry;
 } slot_t;
-typedef struct { CURL *c; unsigned char *buf; int cap, n, lim; volatile int active; int id; lwp_t th; char eb[CURL_ERROR_SIZE]; } worker_t;
+typedef struct { CURL *c; unsigned char *buf; int cap, n, lim; volatile int active; volatile int warm; int id; lwp_t th; char eb[CURL_ERROR_SIZE]; } worker_t;
 static slot_t slots[NSLOT];
 static worker_t workers[NWORK];
 static mutex_t mtx;
@@ -549,6 +549,13 @@ static void *thread(void *a) {
 #if defined(IMGTRACE) || defined(IMGBENCH)
             if (!idle_logged && !pend && w->id == 0) { TLOG("IDLE: nada pendiente"); idle_logged = 1; }
 #endif
+            if (burst && !w->warm && !w->c && w->cap >= 8192 && (w->id == 0 || net_ok_once)) {
+                /* v1.6: selector de emotes abierto (o por abrirse: el catalogo del canal tarda en bajar) y esta conexion aun no existe:
+                   abrirla ya con un emote chico, asi el handshake TLS se solapa con la descarga del catalogo y no con la de la grilla */
+                long wc = 0; w->warm = 1;
+                net_get(w, "https://static-cdn.jtvnw.net/emoticons/v2/25/static/dark/1.0", g, 2, &wc);
+                continue;
+            }
             if (w->id == 0 && !paused) disk_sweep();
             usleep(30000); continue;
         }
@@ -641,6 +648,7 @@ void thumbs_pause(int p) {
 void thumbs_emote_burst(int on) {
     if (on == burst) return;
     burst = on;
+    for (int i = 0; i < NWORK; i++) workers[i].warm = 0;
     if (on) for (int i = NWORK_BASE; i < NWORK; i++) if (workers[i].th == LWP_THREAD_NULL) {   /* primera vez: crear los hilos extra */
         workers[i].cap = 128 * 1024; workers[i].buf = malloc(workers[i].cap);
         if (!workers[i].buf) { workers[i].cap = 0; continue; }
