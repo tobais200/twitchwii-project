@@ -40,7 +40,8 @@ void ui_set_backdrop(void (*fn)(void)) {
     backdrop_fn = fn;
 }
 
-void ui_begin(u32 down) { UI.down = down; UI.consumed = 0; busy_on = 0; anim++; }
+extern void tp_service(void);
+void ui_begin(u32 down) { UI.down = down; UI.consumed = 0; busy_on = 0; anim++; tp_service(); }   /* r21: vigilante del video tambien con menus abiertos */
 
 int ui_hover(int x, int y, int w, int h) {
     return in_ptr.valid && in_ptr.x >= x && in_ptr.x < x + w && in_ptr.y >= y && in_ptr.y < y + h;
