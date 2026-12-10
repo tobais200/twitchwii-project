@@ -1748,6 +1748,7 @@ static u32 demo_tick(void) {
         else if (!strcmp(c, "emotes")) { extern int demo_emote_grid(const char *); demo_emote_grid(dg[idg].a); }   /* v1.6 (prueba): abre el selector de emotes del canal */
         else if (!strcmp(c, "salir")) quit = 1;   /* v1.6 (prueba): sale como con HOME */
         else if (!strcmp(c, "buscar")) tp_seek(atof(a));   /* v1.6 (prueba): salta a S segundos del VOD */
+        else if (!strcmp(c, "hls")) { static char u[128]; snprintf(u, sizeof u, "%s", a); watching_vod = 0; watching_clip = 0; tp_set_vod(0); tp_set_limits(360, ""); tp_play(u, VM_AUTO); playing = 1; screen = SCR_WATCH; dlog("prueba: hls local %s", u); }   /* v1.6 r21 (prueba, como el del tester): mira una lista HLS local */
         /* r19 (prueba): "chip N" = lo mismo que tocar el chip N de En vivo (0 = Todo); "mas" = Mostrar mas; ambos dejan la lista en el log */
         else if (!strcmp(c, "chip") || !strcmp(c, "mas")) {
             if (c[0] == 'c') { cat_sel = dg[idg].x; sel = 0; scroll_t = 0; rebuild_filter(); } else load_live(0);
