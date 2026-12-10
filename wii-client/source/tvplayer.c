@@ -202,17 +202,18 @@ static double anchor_pts = 0; static u64 anchor_t = 0; static int anchor_ok = 0;
 /* ================================================================== DSP */
 static int full_blocks(void);
 #define RESUME_BLK 46
-#define RESUME_BLK_BIG 96                 /* ~4 s: se usa cuando el audio se seca por segunda vez en 90 s */
+#define RESUME_BLK_BIG 88                 /* ~3,75 s (2 segmentos de 2 s) */
 static int resume_need = RESUME_BLK;
 static u64 starve_hist[3]; static int starve_hi = 0;
 /* v1.6: en vivo pegado al borde (despues de un anuncio, o con un canal de mucho movimiento) el siguiente segmento llega "justo": con
-   ~2 s de colchon el audio se secaba cada 15-25 s (parones de 0,7 s con la cola de video en 0). La primera vez se reanuda como siempre
-   (46 bloques); si se vuelve a secar dentro de 90 s se reconstruye un colchon de ~4 s (2 segmentos) antes de reanudar. */
+   ~2 s de colchon el audio se secaba cada 15-25 s (parones de 0,7 s con la cola de video en 0). En vivo, al secarse el audio se
+   reconstruye un colchon de ~3,75 s (2 segmentos) antes de reanudar: un solo corte y despues sin cortes. En VOD (segmentos de 10 s,
+   la espera es la bajada) se reanuda con 46 bloques y solo se pasa al colchon grande si se vuelve a secar dentro de 90 s. */
 static void starve_note(void) {
     u64 now = gettime(); int i, n = 0;
     for (i = 0; i < 3; i++) if (starve_hist[i] && ticks_to_millisecs(now - starve_hist[i]) < 90000) n++;
     starve_hist[starve_hi] = now; starve_hi = (starve_hi + 1) % 3;
-    resume_need = n >= 1 ? RESUME_BLK_BIG : RESUME_BLK;
+    resume_need = (!vod_mode || n >= 1) ? RESUME_BLK_BIG : RESUME_BLK;
 }
 #define RESUME_TIMEOUT_MS() (resume_need > RESUME_BLK ? 7000 : 4000)
 static void voice_cb(s32 v) {
