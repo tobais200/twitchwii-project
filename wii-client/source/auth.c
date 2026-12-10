@@ -27,7 +27,7 @@
 #endif
 #ifdef WII_TWITCH_AUTH
 #define SITE "Twitch"
-#define SCOPES "user:read:chat user:write:chat chat:read chat:edit user:read:follows"
+#define SCOPES "user:read:chat user:write:chat chat:read chat:edit user:read:follows user_read user_subscriptions"
 #define TOKEN_URL "https://id.twitch.tv/oauth2/token"
 #define USER_URL "https://api.twitch.tv/helix/users"
 #else
@@ -43,7 +43,7 @@
 #define USER_URL "http://127.0.0.1:8989/users"
 #endif
 #define TOKEN_MAX 2048
-static int follow_scope;static char user_id[32];
+static int follow_scope,chat_scope,no_expiry;static char user_id[32],chan_cache[64],chan_id[32];
 static char cid[129],relay[384],token[TOKEN_MAX],refresh[TOKEN_MAX],name[64];
 static char info[192]="Sin sesión",link[2048],ucode[80],device[512];
 static time_t expires,checked,pending_until,next_poll,retry_after,last_send;static int storage_failed;static int ready,interval=5;
@@ -96,7 +96,7 @@ static void config(void){
  cid[0]=relay[0]=0;
 #ifdef WII_TWITCH_AUTH
  if(identifier(DEFAULT_TWITCH_CLIENT_ID))snprintf(cid,sizeof(cid),"%s",DEFAULT_TWITCH_CLIENT_ID);
-#ifdef AUTH_MOCK
+#if defined(AUTH_MOCK)&&!defined(AUTH_MOCK_REAL_CID)   /* los tests de host usan el id real */
  snprintf(cid,sizeof(cid),"personal-fixture-app");
 #endif
 #else
@@ -158,23 +158,29 @@ static int has_scope(const char *json,const char*key,const char*want){
 }
 static int scopes_ok(const char*json,const char*key){
 #ifdef WII_TWITCH_AUTH
- return has_scope(json,key,"chat:read")&&has_scope(json,key,"chat:edit");
+ (void)json;(void)key;return 1;   /* v1.7: chat scopes are optional (see chat_scope) */
 #else
  return has_scope(json,key,"chat:write")&&has_scope(json,key,"user:read");
 #endif
 }
-static int persist_tokens(void){size_t cap=1024+2*TOKEN_MAX;char*b=malloc(cap);if(!b)return 0;int n=snprintf(b,cap,"client_id=%s\nissuer=%s\naccess_token=%s\nrefresh_token=%s\nexpires=%lld\nlogin=%s\nuser_id=%s\n",cid,relay,token,refresh,(long long)expires,name,user_id);int ok=n>0&&(size_t)n<cap&&atom("oauth-tokens.txt",b,n);if(ok)snprintf(saved_login,sizeof(saved_login),"%s",name);memset(b,0,cap);free(b);return ok;}
-void auth_logout(void){follow_scope=0;user_id[0]=0;flow_active=0;poll_at_ms=0;ready=0;memset(token,0,sizeof(token));memset(refresh,0,sizeof(refresh));memset(device,0,sizeof(device));name[0]=link[0]=ucode[0]=0;expires=checked=pending_until=next_poll=retry_after=last_send=0;saved_login[0]=0;erasefile("oauth-tokens.txt");erasefile("oauth-pending.txt");erasefile("oauth-callback.txt");erasefile("oauth-url.txt");snprintf(info,sizeof(info),T("Sesión cerrada en esta SD"));}
+static int persist_tokens(void){size_t cap=1024+2*TOKEN_MAX;char*b=malloc(cap);if(!b)return 0;int n=snprintf(b,cap,"client_id=%s\nissuer=%s\naccess_token=%s\nrefresh_token=%s\nexpires=%lld\nlogin=%s\nuser_id=%s\nno_expiry=%d\n",cid,relay,token,refresh,(long long)expires,name,user_id,no_expiry);int ok=n>0&&(size_t)n<cap&&atom("oauth-tokens.txt",b,n);if(ok)snprintf(saved_login,sizeof(saved_login),"%s",name);memset(b,0,cap);free(b);return ok;}
+void auth_logout(void){follow_scope=chat_scope=no_expiry=0;chan_cache[0]=chan_id[0]=0;user_id[0]=0;flow_active=0;poll_at_ms=0;ready=0;memset(token,0,sizeof(token));memset(refresh,0,sizeof(refresh));memset(device,0,sizeof(device));name[0]=link[0]=ucode[0]=0;expires=checked=pending_until=next_poll=retry_after=last_send=0;saved_login[0]=0;erasefile("oauth-tokens.txt");erasefile("oauth-pending.txt");erasefile("oauth-callback.txt");erasefile("oauth-url.txt");snprintf(info,sizeof(info),T("Sesión cerrada en esta SD"));}
 static int tokens(const char *json,int is_refresh){
  char nt[TOKEN_MAX],nr[TOKEN_MAX];field(json,"access_token",nt,sizeof(nt));field(json,"refresh_token",nr,sizeof(nr));long life=numeric_field(json,"expires_in");
  /* al renovar, si el proveedor no repite refresh_token/scope se conservan los anteriores. */
  if(is_refresh&&!nr[0]&&refresh[0])snprintf(nr,sizeof(nr),"%s",refresh);int keep_scope=is_refresh&&!jget(json,"scope");
+ int open_ended=0;
+#ifdef WII_TWITCH_AUTH
+ /* el cliente de TV de Twitch entrega tokens sin vencimiento (expires_in 0) y a veces sin refresh_token */
+ if(life==0){life=31536000;open_ended=1;}
+ if(!nr[0])snprintf(nr,sizeof(nr),"-");
+#endif
  if(!safe_value(nt,sizeof(nt))||!safe_value(nr,sizeof(nr))||life<30||life>31536000){snprintf(info,sizeof(info),T("Respuesta OAuth incompleta; iniciá sesión otra vez"));return 0;}
  if(!keep_scope&&!scopes_ok(json,"scope")){snprintf(info,sizeof(info),T("Faltan permisos de chat; volvé a autorizar"));return 0;}
- snprintf(token,sizeof(token),"%s",nt);snprintf(refresh,sizeof(refresh),"%s",nr);expires=sh_clock_now()+life;ready=0;checked=retry_after=0;
+ snprintf(token,sizeof(token),"%s",nt);snprintf(refresh,sizeof(refresh),"%s",strcmp(nr,"-")?nr:"");expires=sh_clock_now()+life;no_expiry=open_ended;ready=0;checked=retry_after=0;
  memset(nt,0,sizeof(nt));memset(nr,0,sizeof(nr));int saved=persist_tokens();storage_failed=!saved;snprintf(info,sizeof(info),saved?T("Token recibido; verificando cuenta..."):T("Token recibido. ERROR al guardar SD: sesión solo temporal"));return 1;
 }
-static int renew(void){char b[8192]="";reply*r=calloc(1,sizeof(*r));if(!r)return 0;if(!refresh[0]){free(r);return 0;}
+static int renew(void){char b[8192]="";reply*r=calloc(1,sizeof(*r));if(!r)return 0;if(!refresh[0]||no_expiry){free(r);return 0;}
  int ok=pair(b,sizeof(b),"refresh_token",refresh);
 #ifdef WII_TWITCH_AUTH
  ok=ok&&pair(b,sizeof(b),"client_id",cid)&&pair(b,sizeof(b),"grant_type","refresh_token");const char*url=TOKEN_URL;
@@ -182,14 +188,17 @@ static int renew(void){char b[8192]="";reply*r=calloc(1,sizeof(*r));if(!r)return
  const char*url=kick_endpoint("refresh");
 #endif
  long c=ok?request(url,b,0,r):0;memset(b,0,sizeof(b));ok=c==200&&tokens(r->data,1);
- if(c==400||c==401){auth_logout();snprintf(info,sizeof(info),T("Sesión vencida/revocada: autorizá otra vez"));}else if(!ok)snprintf(info,sizeof(info),T("No se pudo renovar OAuth (HTTP %ld)"),c);memset(r,0,sizeof(*r));free(r);return ok;
+ char why[96]="";if(c==400)field(r->data,"message",why,sizeof(why));
+ if(c==400&&strstr(why,"client secret")){refresh[0]=0;no_expiry=1;persist_tokens();snprintf(info,sizeof(info),T("Twitch no renueva esta sesión; se usa hasta que la revoques"));}
+ else if(c==400||c==401){auth_logout();snprintf(info,sizeof(info),T("Sesión vencida/revocada: autorizá otra vez"));}else if(!ok)snprintf(info,sizeof(info),T("No se pudo renovar OAuth (HTTP %ld)"),c);memset(r,0,sizeof(*r));free(r);return ok;
 }
-int auth_refresh_now(void){if(!auth_has_session())return 0;ready=0;checked=retry_after=0;return renew()&&auth_ensure();}
+int auth_refresh_now(void){if(!auth_has_session())return 0;ready=0;checked=retry_after=0;if(no_expiry)return auth_ensure();   /* sin refresh: solo se vuelve a validar */
+ return renew()&&auth_ensure();}
 int auth_due(void){return token[0]&&sh_clock_now()>=retry_after&&(!checked||sh_clock_now()-checked>=3500||sh_clock_now()>=expires-90);}
 int auth_ensure(void){
  if(!token[0])return 0;if(!auth_due()&&ready)return 1;if(sh_clock_now()<retry_after)return 0;retry_after=sh_clock_now()+60;ready=0;
  /* si renew falla por red la sesion queda guardada y se reintenta pronto; solo 400/401 del proveedor la borran. */
- if(sh_clock_now()>=expires-90&&!renew()){if(token[0])retry_after=sh_clock_now()+15;return 0;}retry_after=sh_clock_now()+60;
+ if(!no_expiry&&sh_clock_now()>=expires-90&&!renew()){if(token[0])retry_after=sh_clock_now()+15;return 0;}retry_after=sh_clock_now()+60;
  int renewed=0;
  reply*r=calloc(1,sizeof(*r));if(!r)return 0;long c;
 again:
@@ -202,7 +211,10 @@ again:
  c=request(validate,NULL,2,r);char gotid[129];field(r->data,"client_id",gotid,sizeof(gotid));if(c==401){/* el reloj de la Wii (hora local) puede hacer creer que el token sigue vigente: renovar antes de borrar. */if(!renewed&&refresh[0]){renewed=1;if(renew())goto again;free(r);if(token[0])retry_after=sh_clock_now()+15;return 0;}auth_logout();snprintf(info,sizeof(info),T("Twitch revocó la sesión. Volvé a autorizar."));free(r);return 0;}
  if(c!=200||strcmp(gotid,cid)||!scopes_ok(r->data,"scopes")){snprintf(info,sizeof(info),T("No se pudo validar cliente/permisos Twitch (HTTP %ld)"),c);free(r);return 0;}
  follow_scope=has_scope(r->data,"scopes","user:read:follows");
- long remaining=(long)jnum(jget(r->data,"expires_in"));if(remaining<=0){free(r);return 0;}expires=sh_clock_now()+remaining;
+ chat_scope=has_scope(r->data,"scopes","chat:read")&&has_scope(r->data,"scopes","chat:edit");
+ long remaining=(long)jnum(jget(r->data,"expires_in"));
+ if(remaining<=0&&!strcmp(cid,OAUTH_TWITCH_CLIENT_ID)){no_expiry=1;remaining=31536000;}
+ if(remaining<=0){free(r);return 0;}expires=sh_clock_now()+remaining;
 #endif
  c=request(USER_URL,NULL,1,r);if(c==401){if(!renewed&&refresh[0]){renewed=1;if(renew())goto again;free(r);if(token[0])retry_after=sh_clock_now()+15;return 0;}auth_logout();snprintf(info,sizeof(info),T("Token rechazado; iniciá sesión otra vez"));free(r);return 0;}
  const char*arr=jget(r->data,"data"),*u=arr?jarr_first(arr):NULL;
@@ -235,7 +247,7 @@ int auth_begin(void){config();if(!auth_configured()){snprintf(info,sizeof(info),
  long life=(long)jnum(jget(r->data,"expires_in"));interval=(int)jnum(jget(r->data,"interval"));if(interval<5)interval=5;if(interval>120)interval=120;
  int ok=c==200&&safe_value(device,sizeof(device))&&safe_value(ucode,sizeof(ucode))&&trusted&&life>0&&life<=3600;
 #ifdef WII_TWITCH_AUTH
- if(ok){char*e=curl_easy_escape(NULL,ucode,0);if(e){snprintf(link,sizeof(link),"https://www.twitch.tv/activate?public=true&device-code=%s",e);curl_free(e);}else ok=0;}
+ if(ok){char*e=curl_easy_escape(NULL,ucode,0);if(e){snprintf(link,sizeof(link),"https://www.twitch.tv/activate?%sdevice-code=%s",strcmp(cid,OAUTH_TWITCH_CLIENT_ID)?"public=true&":"",e);curl_free(e);}else ok=0;}
 #endif
  memset(r,0,sizeof(*r));free(r);if(!ok){device[0]=ucode[0]=link[0]=0;snprintf(info,sizeof(info),T("No se pudo obtener QR (HTTP %ld). Revisá red/configuración del desarrollador"),c);return 0;}
  flow_arm((unsigned)life);poll_at_ms=flow_millis()+(unsigned)interval*1000;snprintf(info,sizeof(info),T("Escaneá y autorizá con TU cuenta; esperando..."));return 1;
@@ -256,19 +268,21 @@ int auth_poll(void){if(!device[0])return 0;if(flow_expired()){device[0]=link[0]=
 }
 int auth_import_callback(const char*u){(void)u;snprintf(info,sizeof(info),T("Esta versión usa QR público; no importa PKCE/códigos manuales"));return 0;}
 int auth_import_file(void){return auth_import_callback(NULL);}
-void auth_init(void){saved_login[0]=0;follow_scope=0;user_id[0]=0;flow_active=0;poll_at_ms=0;ready=0;token[0]=refresh[0]=name[0]=device[0]=link[0]=ucode[0]=0;expires=checked=pending_until=next_poll=retry_after=last_send=0;storage_failed=0;config();
+void auth_init(void){saved_login[0]=0;follow_scope=chat_scope=no_expiry=0;chan_cache[0]=chan_id[0]=0;user_id[0]=0;flow_active=0;poll_at_ms=0;ready=0;token[0]=refresh[0]=name[0]=device[0]=link[0]=ucode[0]=0;expires=checked=pending_until=next_poll=retry_after=last_send=0;storage_failed=0;config();
  /* PKCE state is not valid for public relay login. Do not read old RTCs. */
  erasefile("oauth-pending.txt");erasefile("oauth-callback.txt");erasefile("oauth-url.txt");char b[1024+2*TOKEN_MAX];
- if(readfile("oauth-tokens.txt",b,sizeof(b))){char stored[129]="",issuer[384]="",*save,*ln=strtok_r(b,"\r\n",&save);while(ln){char*eq=strchr(ln,'=');if(eq){*eq++=0;if(!strcmp(ln,"client_id"))snprintf(stored,sizeof(stored),"%s",eq);if(!strcmp(ln,"issuer"))snprintf(issuer,sizeof(issuer),"%s",eq);if(!strcmp(ln,"access_token")&&safe_value(eq,sizeof(token)))snprintf(token,sizeof(token),"%s",eq);if(!strcmp(ln,"refresh_token")&&safe_value(eq,sizeof(refresh)))snprintf(refresh,sizeof(refresh),"%s",eq);if(!strcmp(ln,"expires"))expires=(time_t)strtoll(eq,NULL,10);if(!strcmp(ln,"login")&&strlen(eq)<sizeof(name)&&auth_message_valid(eq))snprintf(name,sizeof(name),"%s",eq);if(!strcmp(ln,"user_id")&&strlen(eq)<sizeof(user_id)&&strspn(eq,"0123456789")==strlen(eq))snprintf(user_id,sizeof(user_id),"%s",eq);}ln=strtok_r(NULL,"\r\n",&save);}
+ if(readfile("oauth-tokens.txt",b,sizeof(b))){char stored[129]="",issuer[384]="",*save,*ln=strtok_r(b,"\r\n",&save);while(ln){char*eq=strchr(ln,'=');if(eq){*eq++=0;if(!strcmp(ln,"client_id"))snprintf(stored,sizeof(stored),"%s",eq);if(!strcmp(ln,"issuer"))snprintf(issuer,sizeof(issuer),"%s",eq);if(!strcmp(ln,"access_token")&&safe_value(eq,sizeof(token)))snprintf(token,sizeof(token),"%s",eq);if(!strcmp(ln,"refresh_token")&&safe_value(eq,sizeof(refresh)))snprintf(refresh,sizeof(refresh),"%s",eq);if(!strcmp(ln,"expires"))expires=(time_t)strtoll(eq,NULL,10);if(!strcmp(ln,"no_expiry"))no_expiry=atoi(eq)==1;if(!strcmp(ln,"login")&&strlen(eq)<sizeof(name)&&auth_message_valid(eq))snprintf(name,sizeof(name),"%s",eq);if(!strcmp(ln,"user_id")&&strlen(eq)<sizeof(user_id)&&strspn(eq,"0123456789")==strlen(eq))snprintf(user_id,sizeof(user_id),"%s",eq);}ln=strtok_r(NULL,"\r\n",&save);}
 #ifdef WII_TWITCH_AUTH
  int match=auth_configured()&&!strcmp(cid,stored);
+ /* sesion de v1.6 (WiiStream): se sigue usando para el chat con su propio client id */
+ if(!match&&auth_configured()&&!strcmp(stored,OAUTH_TWITCH_LEGACY_CLIENT_ID)){snprintf(cid,sizeof(cid),"%s",stored);match=1;}
 #else
  int match=auth_configured()&&!strcmp(relay,issuer)&&!strcmp(cid,stored);
 #endif
  if(!match){token[0]=refresh[0]=0;expires=0;name[0]=user_id[0]=0;}if(!token[0])name[0]=0;snprintf(saved_login,sizeof(saved_login),"%s",name);memset(b,0,sizeof(b));}
  snprintf(info,sizeof(info),!auth_configured()?T("Versión sin configurar por el desarrollador"):token[0]?T("Sesión guardada; verificando en red..."):T("Abrí Iniciar sesión: escaneá el QR y autorizá"));
 }
-int auth_irc_snapshot(char *out,int ts,char *who,int ns){if(!ready||!token[0]||!name[0]||strlen(token)>=(size_t)ts)return 0;for(const char*p=name;*p;p++)if(!isalnum((unsigned char)*p)&&*p!='_')return 0;snprintf(out,ts,"%s",token);snprintf(who,ns,"%s",name);return 1;}
+int auth_irc_snapshot(char *out,int ts,char *who,int ns){if(!ready||!token[0]||!chat_scope||!name[0]||strlen(token)>=(size_t)ts)return 0;for(const char*p=name;*p;p++)if(!isalnum((unsigned char)*p)&&*p!='_')return 0;snprintf(out,ts,"%s",token);snprintf(who,ns,"%s",name);return 1;}
 /* Conservative 350-byte limit also keeps a complete IRC line under 512 bytes. */
 int auth_message_valid(const char *text){if(!text)return 0;size_t n=strlen(text);if(!n||n>350)return 0;int nonspace=0;for(size_t i=0;i<n;){unsigned char c=text[i];if(c<32||c==127)return 0;if(c!=' ')nonspace=1;if(c<128){i++;continue;}int k=c>=0xc2&&c<=0xdf?2:c>=0xe0&&c<=0xef?3:c>=0xf0&&c<=0xf4?4:0;if(!k||i+k>n)return 0;unsigned cp=c&((1<<(7-k))-1);for(int j=1;j<k;j++){unsigned char d=text[i+j];if((d&0xc0)!=0x80)return 0;cp=(cp<<6)|(d&63);}if((k==3&&cp<0x800)||(k==4&&cp<0x10000)||(cp>=0xd800&&cp<=0xdfff)||cp>0x10ffff)return 0;i+=k;}return nonspace;}
 int auth_kick_send(unsigned long broadcaster,const char *text){
@@ -298,6 +312,54 @@ int auth_mock_complete(void){
 #endif
 #ifdef WII_TWITCH_AUTH
 int auth_follows_allowed(void){return ready&&follow_scope&&user_id[0];}
+/* v1.7: la sesion sirve para pedir tokens de video solo si salio del cliente de TV de Twitch.
+ * Una sesion vieja (WiiStream) queda para el chat y el video sigue anonimo. */
+int auth_session_legacy(void){return token[0]&&strcmp(cid,OAUTH_TWITCH_CLIENT_ID)!=0;}
+const char *auth_playback_token(void){
+ if(auth_due())auth_ensure();
+ return ready&&token[0]&&!auth_session_legacy()?token:NULL;
+}
+/* gql respondio 401 con nuestro token: se vuelve a validar la proxima vez (y si Twitch lo
+ * revoco de verdad, auth_ensure cierra la sesion). Mientras tanto el video va anonimo. */
+void auth_playback_rejected(void){checked=0;ready=0;retry_after=0;}
+int auth_chat_irc(void){return ready&&chat_scope;}
+static int gql_session(const char *body,sh_resp_t *r){
+ char a[TOKEN_MAX+32],c[160];snprintf(a,sizeof(a),"Authorization: OAuth %s",token);snprintf(c,sizeof(c),"Client-Id: %s",cid);
+ const char *h[]={a,c,"Content-Type: text/plain;charset=UTF-8",NULL};
+#ifdef AUTH_MOCK
+ sh_request("POST","http://127.0.0.1:8989/gql",h,body,NULL,r);
+#else
+ sh_request("POST","https://gql.twitch.tv/gql",h,body,NULL,r);
+#endif
+ memset(a,0,sizeof(a));return (int)r->code;
+}
+/* Sin chat:edit (el cliente de TV puede no darlo) el mensaje sale por la mutacion sendChatMessage
+ * de GraphQL, la misma que usan las apps oficiales. */
+int auth_gql_chat_send(const char *channel,const char *text){
+ if(!ready||!token[0]||!channel||!channel[0]||strlen(channel)>=sizeof(chan_cache)||!auth_message_valid(text))return 0;
+ if(last_send&&sh_clock_now()-last_send<2){snprintf(info,sizeof(info),T("Esperá dos segundos entre mensajes"));return 0;}
+ for(const char*p=channel;*p;p++)if(!isalnum((unsigned char)*p)&&*p!='_')return 0;
+ sh_resp_t r;char body[1200];
+ if(strcmp(chan_cache,channel)||!chan_id[0]){
+  chan_id[0]=0;snprintf(body,sizeof(body),"{\"query\":\"query{user(login:\\\"%s\\\"){id}}\"}",channel);
+  long code=gql_session(body,&r);const char*id=code==200?jpath(r.data,"data.user.id"):NULL;if(id)jstr(id,chan_id,sizeof(chan_id));sh_resp_free(&r);
+  for(const char*p=chan_id;*p;p++)if(!isdigit((unsigned char)*p)){chan_id[0]=0;break;}
+  if(code==401){auth_playback_rejected();snprintf(info,sizeof(info),T("Sesión rechazada: autorizá de nuevo. No se reenvió."));return 0;}
+  if(!chan_id[0]){snprintf(info,sizeof(info),T("No se encontró el canal (HTTP %ld)"),code);return 0;}
+  snprintf(chan_cache,sizeof(chan_cache),"%s",channel);
+ }
+ char esc[760];size_t j=0;for(size_t i=0;text[i]&&j<sizeof(esc)-3;i++){if(text[i]=='"'||text[i]=='\\')esc[j++]='\\';esc[j++]=text[i];}esc[j]=0;
+ unsigned nonce=(unsigned)rand()^(unsigned)sh_clock_now();
+ snprintf(body,sizeof(body),"{\"query\":\"mutation($i:SendChatMessageInput!){sendChatMessage(input:$i){dropReason message{id}}}\",\"variables\":{\"i\":{\"channelID\":\"%s\",\"message\":\"%s\",\"nonce\":\"%08x%08x\"}}}",chan_id,esc,nonce,(unsigned)rand());
+ last_send=sh_clock_now();
+ long code=gql_session(body,&r);char drop[64]="";const char*d=code==200?jpath(r.data,"data.sendChatMessage.dropReason"):NULL;if(d&&!jis_null(d))jstr(d,drop,sizeof(drop));
+ const char*mid=code==200?jpath(r.data,"data.sendChatMessage.message.id"):NULL;int ok=code==200&&!drop[0]&&mid&&!jis_null(mid);sh_resp_free(&r);
+ if(code==401){auth_playback_rejected();snprintf(info,sizeof(info),T("Sesión rechazada: autorizá de nuevo. No se reenvió."));}
+ else if(drop[0])snprintf(info,sizeof(info),T("Twitch no publicó el mensaje: %s"),drop);
+ else if(!ok)snprintf(info,sizeof(info),T("Envío no confirmado (HTTP %ld). Sin reintento automático."),code);
+ else snprintf(info,sizeof(info),T("Mensaje aceptado por Twitch"));
+ memset(esc,0,sizeof(esc));return ok;
+}
 const char *auth_user_id(void){return user_id;}
 /* GET a Helix con la sesion actual (emotes del chat: no piden permisos extra). */
 long auth_helix_get(const char *pathq,sh_resp_t *r){

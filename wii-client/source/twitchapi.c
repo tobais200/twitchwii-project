@@ -16,6 +16,7 @@
 #include "tv.h"
 #include "auth.h"
 #include "i18n.h"
+#include "dlog.h"
 
 #define GQL_URL  "https://gql.twitch.tv/gql"
 #define GQL_CID  "kimne78kx3ncx6brgo4mv6wki5h1ko"     /* client-id publico de la web de twitch.tv */
@@ -221,6 +222,43 @@ static const char *gql_cid(const char *body, int tv, sh_resp_t *r, char *err, in
     return d;
 }
 static const char *gql(const char *body, sh_resp_t *r, char *err, int esz) { return gql_cid(body, 0, r, err, esz); }
+
+/* v1.7: token de video con la cuenta. Con una sesion del cliente de TV, gql acepta el token y
+ * devuelve el acceso de esa cuenta (Turbo o sub del canal: sin anuncios; VODs para subs). Se pide
+ * como el reproductor de Android, igual que otros clientes que usan este login. Si Twitch rechaza
+ * la sesion o no da token, se vuelve al pedido anonimo de siempre. */
+#define PLAY_PARAMS_WEB "{platform:\\\"web\\\",playerBackend:\\\"mediaplayer\\\",playerType:\\\"site\\\"}"
+#define PLAY_PARAMS_TV  "{platform:\\\"android\\\",playerBackend:\\\"mediaplayer\\\",playerType:\\\"site\\\"}"
+static int play_entitled;   /* 1 si el ultimo token salio con la cuenta */
+int tw_play_entitled(void) { return play_entitled; }
+static const char *gql_play(const char *field, const char *body_tv, const char *body_web, sh_resp_t *r, char *err, int esz) {
+    const char *tok = auth_playback_token();
+    play_entitled = 0;
+    if (tok && body_tv) {
+        char ha[2200], hc[96];
+        snprintf(ha, sizeof(ha), "Authorization: OAuth %s", tok);
+        snprintf(hc, sizeof(hc), "Client-Id: %s", GQL_CID_TV);
+        const char *hdr[] = { hc, ha, "Content-Type: text/plain;charset=UTF-8", NULL };
+        sh_request("POST", GQL_URL, hdr, body_tv, NULL, r);
+        memset(ha, 0, sizeof(ha));
+        if (r->code == 401) { dlog("play token: la cuenta fue rechazada (401), sigo anonimo"); auth_playback_rejected(); }
+        else if (r->code == 200 && r->data) {
+            const char *d = jget(jws(r->data), "data"), *t = d && !jis_null(d) ? jget(d, field) : NULL;
+            if (t && !jis_null(t)) {
+                char v[1400] = ""; jcopy(t, "value", v, sizeof(v));
+                if (v[0]) {
+                    dlog("play token: con cuenta (turbo=%d sub=%d hide_ads=%d)", is_true(jget(v, "turbo")), is_true(jget(v, "subscriber")), is_true(jget(v, "hide_ads")));
+                    play_entitled = 1;
+                    return d;
+                }
+            }
+            dlog("play token: sin token con la cuenta, sigo anonimo");
+        } else dlog("play token: HTTP %ld con la cuenta, sigo anonimo", r->code);
+        sh_resp_free(r);
+        memset(r, 0, sizeof(*r));
+    }
+    return gql(body_web, r, err, esz);
+}
 
 /* escapa texto para meterlo en un string JSON */
 static void jesc(const char *s, char *o, int osz) {
@@ -942,12 +980,14 @@ int tw_parse_token(const char *json, kstream_t *info, char *url, int usz) {
 }
 
 static int direct_usher(const char *login, char *url, int usz, char *err, int esz) {
-    static char body[600];
+    static char body[600], body_tv[600];
     sh_resp_t r;
     char tok[2048], sig[80];
     snprintf(body, sizeof(body),
-        "{\"query\":\"query{streamPlaybackAccessToken(channelName:\\\"%s\\\",params:{platform:\\\"web\\\",playerBackend:\\\"mediaplayer\\\",playerType:\\\"site\\\"}){value signature}}\"}", login);
-    const char *d = gql(body, &r, err, esz);
+        "{\"query\":\"query{streamPlaybackAccessToken(channelName:\\\"%s\\\",params:" PLAY_PARAMS_WEB "){value signature}}\"}", login);
+    snprintf(body_tv, sizeof(body_tv),
+        "{\"query\":\"query{streamPlaybackAccessToken(channelName:\\\"%s\\\",params:" PLAY_PARAMS_TV "){value signature}}\"}", login);
+    const char *d = gql_play("streamPlaybackAccessToken", body_tv, body, &r, err, esz);
     if (!d) { sh_resp_free(&r); return 0; }
     const char *t = jget(d, "streamPlaybackAccessToken");
     if (!t || jis_null(t)) { snprintf(err, esz, T("Twitch no dio acceso al video de %s."), login); sh_resp_free(&r); return 0; }
@@ -987,13 +1027,14 @@ int tw_vod_url(const tvod_t *v,char *url,int usz,char *err,int esz) {
     if(k_server[0]) {snprintf(url,usz,"%s/play/vod/%s.m3u8?mode=transcode",k_server,v->id);return 1;}
     int i;for(i=0;v->id[i];i++)if(v->id[i]<'0'||v->id[i]>'9'){snprintf(err,esz,T("ID de VOD inválido"));return 0;}
     if(!i){snprintf(err,esz,T("ID de VOD vacío"));return 0;}
-    char body[900];sh_resp_t r;
-    snprintf(body,sizeof(body),"{\"query\":\"query PlaybackAccessToken($vodID:ID!,$isVod:Boolean!){videoPlaybackAccessToken(id:$vodID,params:{platform:\\\"web\\\",playerBackend:\\\"mediaplayer\\\",playerType:\\\"site\\\"}) @include(if:$isVod){value signature}}\",\"variables\":{\"vodID\":\"%s\",\"isVod\":true}}",v->id);
-    const char *d=gql(body,&r,err,esz);if(!d){sh_resp_free(&r);return 0;}
+    char body[900],body_tv[900];sh_resp_t r;
+    snprintf(body,sizeof(body),"{\"query\":\"query PlaybackAccessToken($vodID:ID!,$isVod:Boolean!){videoPlaybackAccessToken(id:$vodID,params:" PLAY_PARAMS_WEB ") @include(if:$isVod){value signature}}\",\"variables\":{\"vodID\":\"%s\",\"isVod\":true}}",v->id);
+    snprintf(body_tv,sizeof(body_tv),"{\"query\":\"query PlaybackAccessToken($vodID:ID!,$isVod:Boolean!){videoPlaybackAccessToken(id:$vodID,params:" PLAY_PARAMS_TV ") @include(if:$isVod){value signature}}\",\"variables\":{\"vodID\":\"%s\",\"isVod\":true}}",v->id);
+    const char *d=gql_play("videoPlaybackAccessToken",body_tv,body,&r,err,esz);if(!d){sh_resp_free(&r);return 0;}
     const char *t=jget(d,"videoPlaybackAccessToken");char tok[4096],sig[128];
     if(!t||jis_null(t)){snprintf(err,esz,T("VOD restringido, eliminado o solo para suscriptores."));sh_resp_free(&r);return 0;}
     jcopy(t,"value",tok,sizeof(tok));jcopy(t,"signature",sig,sizeof(sig));sh_resp_free(&r);
-    if(!tok[0]||!sig[0]||is_true(jpath(tok,"authorization.forbidden"))){snprintf(err,esz,T("Twitch no autoriza este VOD sin iniciar sesión/suscripción."));return 0;}
+    if(!tok[0]||!sig[0]||is_true(jpath(tok,"authorization.forbidden"))){snprintf(err,esz,play_entitled?T("Este VOD es solo para suscriptores y tu cuenta no está suscrita."):T("Twitch no autoriza este VOD sin iniciar sesión/suscripción."));return 0;}
     char *et=sh_urlencode(tok);
     int n=snprintf(url,usz,"https://usher.ttvnw.net/vod/%s.m3u8?nauthsig=%s&nauth=%s&allow_source=true&allow_audio_only=true&player=twitchweb&supported_codecs=h264",v->id,sig,et);
     free(et);memset(tok,0,sizeof(tok));

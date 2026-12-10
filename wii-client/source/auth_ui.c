@@ -30,11 +30,15 @@ void auth_screen(void){thumbs_pause(1);ui_set_backdrop(NULL);ui_overlay_enter();
  }else if(auth_ready()){
   gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);gfx_text_c(&font_small,150+OX,240,T("Cuenta conectada"),C_DIM);gfx_text_fit(&font_title,282+OX,104,auth_login(),C_ACCENT,310);
   wrap(282+OX,150,T("Listo. Volvé al directo y pulsá Escribir. Corazón y Suscribirse abren la web oficial del canal en el teléfono."),300,C_TEXT);
+#ifdef WII_TWITCH_AUTH
+  if(auth_session_legacy())wrap(282+OX,240,T("Sesión de una versión anterior: sirve para el chat. Para ver sin anuncios con Turbo o tus suscripciones, pulsá Nuevo QR y autorizá otra vez."),300,C_WARN);
+  else wrap(282+OX,240,T("Los videos se piden con tu cuenta: con Turbo o suscripción al canal no hay anuncios y se abren los VODs para suscriptores."),300,C_DIM);
+#endif
  }else if(auth_url()[0]){
   qr_draw(auth_url());gfx_text_fit(&font_title,282+OX,104,auth_code(),C_ACCENT,310);
 #ifdef WII_TWITCH_AUTH
-  wrap(282+OX,150,T("Escaneá el QR, iniciá sesión en Twitch y autorizá TwitchWii. También podés abrir twitch.tv/activate y escribir este código."),300,C_TEXT);
-  wrap(282+OX,260,T("Conexión directa a Twitch. Permisos: chat y lectura de Seguidos."),300,C_DIM);
+  wrap(282+OX,150,T("Escaneá el QR, iniciá sesión en Twitch y autorizá. También podés abrir twitch.tv/activate y escribir este código."),300,C_TEXT);
+  wrap(282+OX,240,T("Una sola sesión para chat, Seguidos y video: con Turbo o suscripción, sin anuncios y con VODs para suscriptores."),300,C_DIM);
 #else
   wrap(282+OX,150,T("Escaneá, iniciá sesión en Twitch y aprobá. Al finalizar volvé a la Wii: no copies URLs ni códigos."),300,C_TEXT);
   wrap(282+OX,260,T("El relay del desarrollador solo gestiona OAuth. El chat va directo a Twitch."),300,C_DIM);
@@ -153,7 +157,9 @@ void auth_compose(const char *channel,unsigned long broadcaster){
  if(!auth_message_valid(text)){ui_toast(T("Mensaje vacío, muy largo o con caracteres de control. No enviado."));ui_overlay_leave();return;}
 #ifdef WII_TWITCH_AUTH
  static char etag[600];if(!tw_n||strcmp(tw_chan,kb_chan_tw))tw_load(kb_chan_tw);kb_emote_tag(text,etag,sizeof(etag));
- if(!chat_send_text_e(text,etag))ui_toast(T("No enviado: chat conectando, ocupado o límite de frecuencia."));else ui_toast(T("En cola IRC. Un aviso del servidor puede rechazarlo."));
+ if(!auth_chat_irc()){   /* v1.7: sesion sin chat:edit -> GraphQL */
+  if(auth_gql_chat_send(kb_chan_tw,text)){chat_local_echo_e(auth_login(),text,etag);ui_toast(T("Twitch acepto el mensaje"));}else ui_toast(auth_status());
+ }else if(!chat_send_text_e(text,etag))ui_toast(T("No enviado: chat conectando, ocupado o límite de frecuencia."));else ui_toast(T("En cola IRC. Un aviso del servidor puede rechazarlo."));
 #else
  if(auth_kick_send(broadcaster,text)){chat_local_echo(auth_login(),text);ui_toast(T("Twitch acepto el mensaje"));}else ui_toast(auth_status());
 #endif
