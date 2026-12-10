@@ -216,12 +216,26 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
     if (grp >= ng) return -1;
     { int k; for (k = 0; k < 2; k++) { in_poll(); VIDEO_WaitVSync(); } }
     thumbs_emote_burst(1);
+    /* v1.6 r19 (como KickWii R2): cada cuadro redibujaba TODO (fondo, panel y 50 celdas) y el hilo principal (64) se quedaba con
+     * casi toda la CPU: el video (52) no llegaba a decodificar mientras el selector estaba abierto (al cerrarlo tardaba ~0,8 s en
+     * alcanzar al audio) y las descargas iban a cuentas gotas. Si nada cambio (mando, puntero, imagen nueva), no se redibuja:
+     * se espera el VSync y la CPU queda para el video y las imagenes. */
+    unsigned sig_last = 0; int sig_have = 0; unsigned fr_draw = 0, fr_skip = 0; u64 fr_t0 = gettime();
     while (SYS_MainLoop() && !done) {
         u32 d = in_poll();
-        int key, m = 0, hov_any = 0;
+        int key, m = 0, hov_any = 0, keyseen = 0;
         ui_begin(d);
+        while ((key = in_key()) != 0) { keyseen = 1; if (key == 27) done = 1; else if (key == 13) d |= WPAD_BUTTON_A; }
+        {
+            unsigned sg = 2166136261u, v[8];
+            v[0] = (unsigned)grp; v[1] = (unsigned)top; v[2] = (unsigned)sel; v[3] = thumbs_ready_gen();
+            v[4] = in_ptr.valid ? (unsigned)(in_ptr.x / 3) : 0xFFFFu; v[5] = in_ptr.valid ? (unsigned)(in_ptr.y / 3) : 0xFFFFu;
+            v[6] = (unsigned)(in_ptr.held & WPAD_BUTTON_A); v[7] = (unsigned)(ticks_to_millisecs(gettime()) / 400);   /* y un redibujado cada 0,4 s (reintentos, medicion) */
+            for (int q = 0; q < 8; q++) sg = (sg ^ v[q]) * 16777619u;
+            if (sig_have && sg == sig_last && !d && !keyseen && !done) { fr_skip++; VIDEO_WaitVSync(); continue; }
+            sig_have = 1; sig_last = sg; fr_draw++;
+        }
         thumbs_frame();
-        while ((key = in_key()) != 0) { if (key == 27) done = 1; else if (key == 13) d |= WPAD_BUTTON_A; }
         for (i = 0; i < n && m < 400; i++) if (it[i].group == grp) idx[m++] = i;
         if (sel >= m) sel = m - 1;
         if (sel < 0) sel = 0;
@@ -312,6 +326,7 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
     }
     if (sel_io) *sel_io = sel;
     thumbs_emote_burst(0);
+    dlog("emotes: selector abierto %u ms: %u cuadros dibujados, %u sin cambios (omitidos)", (unsigned)ticks_to_millisecs(gettime() - fr_t0), fr_draw, fr_skip);
     { int k; for (k = 0; k < 2; k++) { in_poll(); VIDEO_WaitVSync(); } }
     return res;
 }

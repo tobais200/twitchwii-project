@@ -69,11 +69,21 @@ typedef struct {
     kimg_t img;
     kanim_t *anim; int anim_want, anim_st; u32 anim_used, anim_retry;
 } slot_t;
-typedef struct { CURL *c; unsigned char *buf; int cap, n, lim; volatile int active; volatile int warm; int id; lwp_t th; char eb[CURL_ERROR_SIZE]; } worker_t;
+typedef struct { CURL *c; unsigned char *buf; int cap, n, lim; volatile int active; volatile int warm; int id; int prio; lwp_t th; char eb[CURL_ERROR_SIZE]; } worker_t;
 static slot_t slots[NSLOT];
 static worker_t workers[NWORK];
 static mutex_t mtx;
 static volatile int paused = 0, gen = 0, burst = 0;
+/* v1.6 r19: con el selector abierto los hilos suben a 58 (por encima del video, 52) para que una pagina no tarde minutos.
+   Se probo bajarlos a 50 con video en marcha (r19-Ee1 vs r19-Ef1, mismo canal en vivo): pagina completa 2,9 s a 50 vs 2,6 s a 58
+   y ninguna diferencia en el video al cerrar; con el redibujado completo de antes, a 50 no llegaba ni una imagen en 70 s (r19-Eb).
+   El tiron de ~0,8 s al cerrar venia del decodificador frenado sin consumidor (ver store_frame en tvplayer.c), no de esta prioridad:
+   queda en 58 (el video no se ve mientras el selector esta abierto). -DEMO_PRIO_VIDEO=N para probar otro valor. */
+#define PRIO_IDLE 30
+#ifndef EMO_PRIO_VIDEO
+#define EMO_PRIO_VIDEO 58
+#endif
+static int burst_prio(void) { return (tp_state() == TP_PLAYING && tp_has_video()) ? EMO_PRIO_VIDEO : 58; }
 static u32 tick = 0, seqn = 0;
 static char cache_dir[112];
 static int cache_state = 0;   /* 0 sin probar, 1 ok, -1 sin dispositivo */
@@ -516,6 +526,10 @@ static void *thread(void *a) {
     while (1) {
         int i, pick = -1, g;
         char url[940];
+        {   /* r19: la prioridad sigue al estado del video (puede arrancar o cortarse con el selector abierto) */
+            int want = burst ? burst_prio() : PRIO_IDLE;
+            if (want != w->prio && w->th != LWP_THREAD_NULL) { w->prio = want; LWP_SetThreadPriority(w->th, want); }
+        }
         if (w->id >= NWORK_BASE && !burst) {   /* hilo extra con el selector cerrado: suelta la conexion y la memoria y espera */
             if (w->c) { curl_easy_cleanup(w->c); w->c = NULL; }
             if (w->cap > 128 * 1024) { unsigned char *nb = realloc(w->buf, 128 * 1024); if (nb) { w->buf = nb; w->cap = 128 * 1024; } }
@@ -618,7 +632,8 @@ void thumbs_init(void) {
     for (int i = 0; i < NWORK_BASE; i++) {
         workers[i].cap = 256 * 1024; workers[i].buf = malloc(workers[i].cap);
         if (!workers[i].buf) workers[i].cap = 0;
-        LWP_CreateThread(&workers[i].th, thread, &workers[i], NULL, 128 * 1024, 30);
+        workers[i].prio = PRIO_IDLE;
+        LWP_CreateThread(&workers[i].th, thread, &workers[i], NULL, 128 * 1024, PRIO_IDLE);
     }
 #ifdef IMGBENCH
     bench_start();
@@ -652,18 +667,26 @@ void thumbs_emote_burst(int on) {
     if (on) for (int i = NWORK_BASE; i < NWORK; i++) if (workers[i].th == LWP_THREAD_NULL) {   /* primera vez: crear los hilos extra */
         workers[i].cap = 128 * 1024; workers[i].buf = malloc(workers[i].cap);
         if (!workers[i].buf) { workers[i].cap = 0; continue; }
-        if (LWP_CreateThread(&workers[i].th, thread, &workers[i], NULL, 128 * 1024, 58) < 0) { workers[i].th = LWP_THREAD_NULL; free(workers[i].buf); workers[i].buf = NULL; workers[i].cap = 0; }
+        workers[i].prio = burst_prio();
+        if (LWP_CreateThread(&workers[i].th, thread, &workers[i], NULL, 128 * 1024, workers[i].prio) < 0) { workers[i].th = LWP_THREAD_NULL; free(workers[i].buf); workers[i].buf = NULL; workers[i].cap = 0; }
     }
-    for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL) LWP_SetThreadPriority(workers[i].th, on ? 58 : 30);
+    { int pr = on ? burst_prio() : PRIO_IDLE;
+      for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL) { workers[i].prio = pr; LWP_SetThreadPriority(workers[i].th, pr); } }
+#ifdef HOME_DEMO
+    dlog("emotes: descargas a prioridad %d (video %s)", on ? burst_prio() : PRIO_IDLE, tp_state() == TP_PLAYING && tp_has_video() ? "en marcha" : "no");
+#endif
 }
 /* v1.6: salida de la app. gen++ aborta por el callback de progreso toda descarga en curso (tambien emotes), los hilos
    quedan sin trabajo, y se espera como mucho 1,5 s a que suelten sus sockets (a los 0,8 s se los corta). Sin join. */
+/* r19: al empezar la salida (antes de cortar los sockets): ningun hilo arranca una descarga nueva. Antes, entre el corte de
+   sockets del principio y thumbs_shutdown un hilo podia empezar otro emote del chat y la salida esperaba 0,8 s su socket. */
+void thumbs_quiesce(void) { LWP_MutexLock(mtx); paused = 1; gen++; burst = 0; LWP_MutexUnlock(mtx); }
 void thumbs_shutdown(void) {
     LWP_MutexLock(mtx); paused = 1; gen++; burst = 0; LWP_MutexUnlock(mtx);
     u64 t0 = gettime(); int killed = 0;
     while (any_active(0)) {
         u32 ms = ticks_to_millisecs(gettime() - t0);
-        if (ms > 800 && !killed) { killed = 1; for (int i = 0; i < NWORK; i++) if (workers[i].active && workers[i].th != LWP_THREAD_NULL) guard_kill_socks(workers[i].th); }
+        if (ms > 100 && !killed) {   /* r19: 100 ms (antes 800): es la salida, el corte es seguro */ killed = 1; for (int i = 0; i < NWORK; i++) if (workers[i].active && workers[i].th != LWP_THREAD_NULL) guard_kill_socks(workers[i].th); }
         if (ms > 1500) break;
         usleep(10000);
     }
