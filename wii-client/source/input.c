@@ -32,6 +32,10 @@ void input_init(void) {
     kb_ok = KEYBOARD_Init(NULL) >= 0;
 }
 
+/* v1.6: al salir, parar el hilo del teclado USB (si queda leyendo del USB, el reinicio de IOS al volver al Homebrew
+   Channel o al menu de la Wii puede quedarse esperando: pantalla negra) */
+void input_shutdown(void) { if (kb_ok) { kb_ok = 0; KEYBOARD_Deinit(); } }
+
 static void push_key(int k) {
     int n = (kq_tail + 1) % 64;
     if (n != kq_head) { keyq[kq_tail] = k; kq_tail = n; }

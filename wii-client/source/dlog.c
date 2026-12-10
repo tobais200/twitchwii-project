@@ -132,6 +132,14 @@ static void *bg_run(void *a) {
     return NULL;
 }
 
+void dlog_close(void) {
+    if (!on) return;
+    dlog_flush(1);
+    if (bg_up) LWP_MutexLock(fm);
+    on = 0;
+    if (bg_up) LWP_MutexUnlock(fm);
+}
+
 void dlog_flush(int force) {
     if (!on) return;
     u64 now = gettime();

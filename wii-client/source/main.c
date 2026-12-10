@@ -2255,8 +2255,11 @@ int main(int argc, char **argv) {
     tp_shutdown(); playing = 0;     /* v1.6: parada acotada del video (el join sin limite podia colgar la salida) */
     thumbs_shutdown();
     ASND_End();
-    dlog("salida"); dlog_flush(1);
-    if (atlog) fclose(atlog);
+    dlog("salida");
+    input_shutdown();
+    dlog_close();
+    if (atlog) { fclose(atlog); atlog = NULL; }
+    if (fat_ok) { fatUnmount("sd:"); fatUnmount("usb:"); }   /* v1.6: vaciar la cache FAT antes de volver */
     gfx_black_now();
     hw_shutdown();
     return 0;
