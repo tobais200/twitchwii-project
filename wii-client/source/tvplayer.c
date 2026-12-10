@@ -105,6 +105,7 @@ static volatile const char *dbg_dmx = "", *dbg_net = "", *dbg_vid = "";
 #define DW(v, str) do { } while (0)
 #endif
 static volatile double vshown_pts = 0; static volatile int vshown_ok = 0;   /* v1.6: PTS del ultimo cuadro mostrado (chat de VOD) */
+static volatile u64 tl_jump_t = 0;   /* v1.6: ultimo salto de linea de tiempo (anuncio/empalme): no medir la CPU justo despues */
 static volatile int wait_pic = 0;   /* abriendo / buscando: todavia no se mostro un cuadro nuevo */
 static u64 wait_t = 0;               /* cuando empezo esa espera */
 volatile u32 tp_dec_us = 0;
@@ -675,10 +676,18 @@ static void *net_thread_body(void *arg) {
         static char base[4096]; snprintf(base, sizeof(base), "%s", eff_url);
         char *p = (char *)m.d, *l, *map_now = NULL;
         int td = 6, endlist = 0, nseg = 0, i;
+#ifdef HOME_DEMO
+        int ndisc_tag = 0; static int ndr_log = 0, pdt_log = 0;
+#endif
         long long seq0 = 0;
         static char *seg_uri[16384], *seg_map[16384];
         double xinf = 0;
         while ((l = next_line(&p))) {
+#ifdef HOME_DEMO
+            if (!strncmp(l, "#EXT-X-DISCONTINUITY", 20)) ndisc_tag++;
+            else if (!strncmp(l, "#EXT-X-DATERANGE", 16) && ndr_log < 6) { ndr_log++; dlog("lista: %.230s", l); }
+            else if (!strncmp(l, "#EXT-X-PROGRAM-DATE-TIME", 24) && !pdt_log) { pdt_log = 1; dlog("lista: %.60s", l); }
+#endif
             if (!strncmp(l, "#EXTINF:", 8)) xinf = atof(l + 8);
             else if (!strncmp(l, "#EXT-X-TARGETDURATION:", 22)) td = atoi(l + 22);
             else if (!strncmp(l, "#EXT-X-MEDIA-SEQUENCE:", 22)) seq0 = atoll(l + 22);
@@ -700,6 +709,10 @@ static void *net_thread_body(void *arg) {
         if (td < 1) td = 1;
         if (td > 20) td = 20;
         fails = 0;
+#ifdef HOME_DEMO
+        { static u64 lp = 0; static long long lseq = -1; if (lseq != seq0 + nseg || ticks_to_millisecs(gettime() - lp) > 10000) { lp = gettime(); lseq = seq0 + nseg;
+            dlog("lista: seq0 %lld nseg %d td %d next %lld (colchon %lld seg) disc %d | sq %d vq %d audio %d", seq0, nseg, td, next_seq, next_seq >= 0 ? seq0 + nseg - next_seq : -1LL, ndisc_tag, sq_count, vq_count(), full_blocks()); } }
+#endif
         if (!nseg) { free(m.d); usleep(1000 * 1000); continue; }
         /* v1.3 (de KickWii): lista congelada (el CDN sigue dando la misma lista) -> volver a la maestra */
         if (!vod_mode) {
@@ -787,6 +800,9 @@ static void *net_thread_body(void *arg) {
 #ifdef HOME_DEMO
                 ps_seg_n++; if ((int)ms > ps_seg_max) ps_seg_max = ms; if (ms > (u32)(td * 700)) ps_seg_slow++;
 #endif
+#ifdef HOME_DEMO
+                dlog("seg %lld dur %.2f %u ms %d B%s", seq0 + i, seg_dur[i], (unsigned)ms, (int)s.n, seg_map[i] && strcmp(seg_map[i], cur_map) ? " (init distinto)" : "");
+#endif
                 if (fallback_url[0] && ms > (u32)(td * 850)) slow++; else slow = 0;
                 if (!seg_map[i] && s.n >= 188 && s.d[0] != 0x47) {
                     /* buscar el primer byte de sincronia TS */
@@ -806,7 +822,7 @@ static void *net_thread_body(void *arg) {
                o se muestran menos de 4 cuadros/s, la Wii no llega con 360p: bajar a 160p */
             if (fallback_url[0] && has_video && pstate == TP_PLAYING) {
                 u64 now = gettime();
-                if (ticks_to_millisecs(now - last_pic_call) > 300 || paused || (unpause_t && ticks_to_millisecs(now - unpause_t) < 4000)) cpu_t = 0;   /* menu abierto o pausa: no medir */
+                if (ticks_to_millisecs(now - last_pic_call) > 300 || paused || (unpause_t && ticks_to_millisecs(now - unpause_t) < 4000) || (tl_jump_t && ticks_to_millisecs(now - tl_jump_t) < 8000)) cpu_t = 0;   /* menu abierto o pausa: no medir */
                 else if (!cpu_t) { cpu_t = now; cpu_d0 = ndropped; cpu_f0 = nframes; cpu_s0 = nshown; }
                 else if (ticks_to_millisecs(now - cpu_t) >= 8000) {
                     int dd = ndropped - cpu_d0, ff = nframes - cpu_f0, ss = nshown - cpu_s0;
@@ -840,6 +856,10 @@ static void *net_thread_body(void *arg) {
         if (!got) {
             int k, wait = td * 500;        /* media duracion de segmento */
             if (wait < 1000) wait = 1000;
+            /* v1.6: en vivo, con TARGETDURATION 6 (anuncios intercalados, canales con segmentos largos) se esperaba 3 s entre listas y un
+               segmento nuevo se levantaba hasta 3 s tarde: justo en el borde en vivo (fin de un anuncio) eso era el corte. Ahora 1 s, y
+               0,25 s cuando el audio ya se esta quedando sin colchon. */
+            if (!vod_mode) { wait = 1000; if (starved || full_blocks() < 24) wait = 250; }
             for (k = 0; k < wait / 50 && !abort_req; k++) usleep(50000);
         }
     }
@@ -924,6 +944,14 @@ static void *dmx_thread_body(void *arg) {
     int ai = -1, vi = -1, opened = 0;
     static short outbuf[8192 * 2];
     double a_next = -1;
+    /* v1.6: linea de tiempo continua en vivo. Anuncios intercalados (publicidad de Twitch) y empalmes traen PTS que saltan (+29 s, o a
+       la hora real del canal, ~37000 s) y el audio y el video no cortan en el mismo instante: el video del tramo nuevo se mostraba de
+       golpe y despues esperaba hasta ~3 s a que el reloj del audio llegara a la linea nueva (imagen congelada con sonido). Ahora un
+       salto > TL_JUMP en cualquiera de las dos pistas corrige off[] (un solo desplazamiento para audio y video) para que el tiempo
+       siga justo donde terminaba lo anterior. */
+    double off[2] = { 0, 0 }, rawlast[2] = { -1e18, -1e18 }, v_last_n = -1;   /* [0] audio [1] video: desplazamiento de PTS y ultimo PTS original */
+    int rawok[2] = { 0, 0 };
+#define TL_JUMP 1.0
     u64 t_start = gettime();
     (void)arg;
 
@@ -966,6 +994,34 @@ static void *dmx_thread_body(void *arg) {
                 }
             }
             int ct = st->codecpar->codec_type;
+#ifdef HOME_DEMO
+            {   /* diagnostico: primer paquete de cada pista tras abrir el demuxer */
+                static int fa = 0, fv = 0, op = -1;
+                if (op != opened) { op = opened; fa = fv = 0; }
+                if (ct == AVMEDIA_TYPE_AUDIO && !fa) { fa = 1; dlog("demux #%d: primer audio dts %.3f pts %.3f (tb %d/%d) | fin audio anterior %.3f ultimo video %.3f off %.3f", opened, pk->dts == AV_NOPTS_VALUE ? -1.0 : pk->dts * av_q2d(st->time_base), pk->pts == AV_NOPTS_VALUE ? -1.0 : pk->pts * av_q2d(st->time_base), st->time_base.num, st->time_base.den, a_next, v_last_n, off[0]); }
+                if (ct == AVMEDIA_TYPE_VIDEO && !fv) { fv = 1; dlog("demux #%d: primer video dts %.3f pts %.3f (tb %d/%d) | fin audio anterior %.3f ultimo video %.3f off %.3f", opened, pk->dts == AV_NOPTS_VALUE ? -1.0 : pk->dts * av_q2d(st->time_base), pk->pts == AV_NOPTS_VALUE ? -1.0 : pk->pts * av_q2d(st->time_base), st->time_base.num, st->time_base.den, a_next, v_last_n, off[0]); }
+            }
+#endif
+            double a_off = 0;   /* desplazamiento vigente para los cuadros de audio que salgan de este paquete */
+            if (!vod_mode && (ct == AVMEDIA_TYPE_AUDIO || ct == AVMEDIA_TYPE_VIDEO) && (pk->dts != AV_NOPTS_VALUE || pk->pts != AV_NOPTS_VALUE)) {
+                int S = ct == AVMEDIA_TYPE_VIDEO, O = !S;
+                double tbs = av_q2d(st->time_base);
+                double raw = (pk->dts != AV_NOPTS_VALUE ? pk->dts : pk->pts) * tbs;
+                if (!rawok[S]) off[S] = rawok[O] ? off[O] : 0;                          /* primer paquete de esta pista: la misma linea que la otra */
+                else if (fabs(raw - rawlast[S]) > TL_JUMP) {                            /* salto de esta pista */
+                    if (rawok[O] && fabs(raw - rawlast[O]) <= 3.0) off[S] = off[O];     /* la otra pista ya paso a la linea nueva: igual desplazamiento */
+                    else {                                                              /* primera en saltar: seguir donde terminaba lo anterior */
+                        double cont = a_next > v_last_n ? a_next : v_last_n;
+                        dlog("linea de tiempo: salto de %.2f s en %s (PTS %.2f, esperado %.2f) -> continuo en %.2f", raw - rawlast[S], S ? "video" : "audio", raw + off[S], (S ? v_last_n : a_next), cont);
+                        off[S] = cont - raw; tl_jump_t = gettime();
+                    }
+                }
+                rawlast[S] = raw; rawok[S] = 1;
+                if (S) {
+                    v_last_n = raw + off[1];
+                    if (off[1] != 0 && tbs > 0) { int64_t dd = (int64_t)llround(off[1] / tbs); if (pk->pts != AV_NOPTS_VALUE) pk->pts += dd; if (pk->dts != AV_NOPTS_VALUE) pk->dts += dd; }
+                } else a_off = off[0];
+            }
             if (ai < 0 && ct == AVMEDIA_TYPE_AUDIO && ac && ac->codec_id == st->codecpar->codec_id && ac->sample_rate == st->codecpar->sample_rate &&
                 ac->ch_layout.nb_channels == st->codecpar->ch_layout.nb_channels && ac->extradata_size == st->codecpar->extradata_size &&
                 (!ac->extradata_size || !memcmp(ac->extradata, st->codecpar->extradata, ac->extradata_size))) {
@@ -1000,7 +1056,7 @@ static void *dmx_thread_body(void *arg) {
             if (pk->stream_index == ai) {
                 if (avcodec_send_packet(ac, pk) >= 0) {
                     while (avcodec_receive_frame(ac, fr) == 0) {
-                        double pts = fr->best_effort_timestamp != AV_NOPTS_VALUE ? fr->best_effort_timestamp * av_q2d(st->time_base) : a_next;
+                        double pts = fr->best_effort_timestamp != AV_NOPTS_VALUE ? fr->best_effort_timestamp * av_q2d(st->time_base) + a_off : a_next;
                         if (!swr) {
                             AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
                             if (swr_alloc_set_opts2(&swr, &stereo, AV_SAMPLE_FMT_S16, 48000, &fr->ch_layout, fr->format, fr->sample_rate, 0, NULL) < 0 || swr_init(swr) < 0) {
@@ -1129,7 +1185,7 @@ static void *vid_thread_body(void *arg) {
         double ppts = pk->pts != AV_NOPTS_VALUE ? pk->pts * av_q2d(vtb) : (pk->dts != AV_NOPTS_VALUE ? pk->dts * av_q2d(vtb) : -1);
         double lag = (valid && ppts >= 0) ? clock - ppts : 0;
         int key = (pk->flags & AV_PKT_FLAG_KEY) != 0;
-        if (lag > 30 || lag < -30) lag = 0;      /* discontinuidad: no descartar */
+        if (lag > 10 || lag < -10) lag = 0;      /* discontinuidad (v1.6: antes 30 s; un salto de 29 s de un anuncio descartaba todos los cuadros no clave): no descartar */
         /* v1.3: sin filtro de desbloqueo tambien en 360p/270p (antes solo > 640x368): es ~20-30% del
            tiempo de decodificacion H.264 por software; a esta resolucion apenas se nota. 160p lo conserva. */
         vc->skip_loop_filter = (vc->height >= 240 || vc->width * vc->height > 640 * 368) ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
@@ -1151,7 +1207,7 @@ static void *vid_thread_body(void *arg) {
                 nframes++;
                 stream_w = fr->width; stream_h = fr->height;
                 clock = tp_clock(&valid);
-                if (valid && fpts < clock - 0.25 && fpts > clock - 30 && ticks_to_millisecs(gettime() - last_store) < 700) { ndropped++; continue; }
+                if (valid && fpts < clock - 0.25 && fpts > clock - 10 && ticks_to_millisecs(gettime() - last_store) < 700) { ndropped++; continue; }
                 if (fr->format != AV_PIX_FMT_YUV420P && fr->format != AV_PIX_FMT_YUVJ420P) continue;
                 store_frame(fr, fpts);
                 last_store = gettime();
