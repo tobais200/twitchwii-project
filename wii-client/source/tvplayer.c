@@ -94,9 +94,15 @@ static volatile int nframes = 0, ndropped = 0, nshown = 0;
 #ifdef HOME_DEMO
 /* solo pruebas en Dolphin: medicion de tirones (ventanas de 5 s; tp_pstat() las lee y reinicia) */
 static volatile int ps_starve = 0, ps_seg_n = 0, ps_seg_max = 0, ps_seg_slow = 0, ps_vq_min = 9999, ps_aud_min = 9999, ps_sq_min = 9999;
-static int ps_gap100 = 0, ps_gap200 = 0, ps_gapmax = 0, ps_late100 = 0, ps_latemax = 0, ps_call50 = 0, ps_callmax = 0, ps_shown = 0, ps_dup = 0;
+static int ps_disc = 0, ps_gap100 = 0, ps_gap200 = 0, ps_gapmax = 0, ps_late100 = 0, ps_latemax = 0, ps_call50 = 0, ps_callmax = 0, ps_shown = 0, ps_dup = 0;
 static u64 ps_last_show = 0, ps_last_call = 0;
 static volatile int ps_dec_max = 0, ps_dec_slow = 0, ps_store_wait = 0, ps_store_max = 0;
+#endif
+#ifdef HOME_DEMO
+static volatile const char *dbg_dmx = "", *dbg_net = "", *dbg_vid = "";
+#define DW(v, str) do { dbg_##v = (str); } while (0)
+#else
+#define DW(v, str) do { } while (0)
 #endif
 static volatile int wait_pic = 0;   /* abriendo / buscando: todavia no se mostro un cuadro nuevo */
 static u64 wait_t = 0;               /* cuando empezo esa espera */
@@ -308,7 +314,7 @@ static void push_pcm(const short *p, int frames, double pts) {
     while (frames > 0 && !abort_req) {
         if (blk_state[wr_blk] != B_FREE) {
             if (!voice_on && !paused && full_blocks() >= START_BLK) voice_start();
-            usleep(6000); continue;
+            DW(dmx, "pcm-lleno"); usleep(6000); continue;
         }
         if (wr_fill == 0) { blk_pts[wr_blk] = pts; blk_peak[wr_blk] = 0; }
         int take = BLKFR - wr_fill, i, pk = blk_peak[wr_blk];
@@ -647,6 +653,7 @@ static void *net_thread_body(void *arg) {
             if (!refresh_token(url, sizeof(url))) goto fail;
             snprintf(pstatus, sizeof(pstatus), T("Cargando..."));
         }
+        DW(net, "lista");
         if (!fetch(url, &m, 2 * 1024 * 1024)) {
             /* 403/401/404 en la lista: casi siempre token vencido -> renovar */
             if (!abort_req && refresh_api[0] && (last_code == 403 || last_code == 401 || last_code == 404 || fails >= 2)) {
@@ -731,7 +738,8 @@ static void *net_thread_body(void *arg) {
         int got = 0, need_master = 0;
         for (i = (int)(next_seq - seq0); i < nseg && !abort_req; i++) {
             if (slow >= 3 && fallback_url[0]) break;
-            while (!abort_req && (sq_count >= 3 || sq_bytes > 8 * 1024 * 1024)) usleep(20000);
+            DW(net, "cola-llena"); while (!abort_req && (sq_count >= 3 || sq_bytes > 8 * 1024 * 1024)) usleep(20000);
+            DW(net, "seg");
             if (abort_req) break;
             if (seg_map[i]) {
                 resolve(base, seg_map[i], mapu, sizeof(mapu));
@@ -862,7 +870,7 @@ static int io_read(void *o, uint8_t *b, int sz) {
         if (rd_seg) continue;
         if (net_eof) return AVERROR_EOF;
         audio_resume_check();
-        usleep(5000);
+        DW(dmx, "io-espera"); usleep(5000);
     }
     return AVERROR_EXIT;
 }
@@ -939,6 +947,7 @@ static void *dmx_thread_body(void *arg) {
         if (vod_mode == 2 && fc->duration > 0) vod_total = fc->duration / (double)AV_TIME_BASE;
         while (!abort_req) {
             while (paused && !abort_req && pstate == TP_PLAYING) usleep(10000);   /* pausa: no leer mas */
+            DW(dmx, "read");
             int r = av_read_frame(fc, pk);
             if (r < 0) break;
             AVStream *st = (pk->stream_index < (int)fc->nb_streams) ? fc->streams[pk->stream_index] : NULL;
@@ -1038,6 +1047,7 @@ static void store_frame(AVFrame *f, double pts) {
         if (k >= 0) break;
         /* v1.3 (de KickWii): si nadie consume cuadros en 400 ms (reloj de audio parado o menu
            abierto), descartar el mas viejo en vez de bloquear el decodificador para siempre */
+        DW(vid, "store-espera");
         if (ticks_to_millisecs(gettime() - w0) > 400) {
             int old = -1;
             LWP_MutexLock(mtx);
@@ -1084,7 +1094,8 @@ static void *vid_thread_body(void *arg) {
     long long dec_gen = -1;
     (void)arg;
     while (!abort_req) {
-        if (vq_r == vq_w || paused) { usleep(4000); continue; }
+        if (vq_r == vq_w || paused) { DW(vid, "sin-paquetes"); usleep(4000); continue; }
+        DW(vid, "dec");
         AVPacket *pk = vq[vq_r];
         vq[vq_r] = NULL;
         LWP_MutexLock(mtx); vq_bytes -= pk->size; LWP_MutexUnlock(mtx);
@@ -1284,6 +1295,22 @@ const tv_pic_t *tp_picture(void) {
     ps_last_call = now0;
     { int fb = full_blocks(), vc = vq_count(); if (pstate == TP_PLAYING && !paused) { if (fb < ps_aud_min) ps_aud_min = fb; if (vc < ps_vq_min) ps_vq_min = vc; if (sq_count < ps_sq_min) ps_sq_min = sq_count; } }
 #endif
+#ifdef HOME_DEMO
+    {   /* diagnostico (solo pruebas): video sin mostrar cuadros > 800 ms con el estado de cada hilo */
+        static u64 st0 = 0; static int stn = 0;
+        u32 since = ticks_to_millisecs(now0 - (ps_last_show ? ps_last_show : now0));
+        if (pstate == TP_PLAYING && !paused && has_video && since > 800 && !st0) {
+            int nr = 0, k; char lst[200] = ""; double clk = clock;
+            for (k = 0; k < NPIC; k++) if (pic_state[k] == P_READY) { nr++; if (strlen(lst) < 150) snprintf(lst + strlen(lst), sizeof lst - strlen(lst), " %.2f", pics[k].pts - clk); }
+            st0 = now0; stn++;
+            dlog("PARADA #%d video sin cuadros %u ms: reloj %.2f valido %d (edad %u ms) | listos %d [dpts-reloj:%s] cur %.2f | vq %d sq %d (%d B) audio %d starved %d | hilos dmx=%s net=%s vid=%s | decod %d desc %d",
+                 stn, since, clk, valid, (unsigned)ticks_to_millisecs(now0 - clk_t0), nr, lst, cur_pic >= 0 ? pics[cur_pic].pts - clk : 0.0, vq_count(), sq_count, sq_bytes, full_blocks(), starved, dbg_dmx, dbg_net, dbg_vid, nframes, ndropped);
+        } else if (st0 && since < 300) {
+            dlog("PARADA #%d fin tras %u ms | vq %d sq %d audio %d | dmx=%s net=%s vid=%s | decod %d desc %d", stn, (unsigned)ticks_to_millisecs(now0 - st0) + 800, vq_count(), sq_count, full_blocks(), dbg_dmx, dbg_net, dbg_vid, nframes, ndropped);
+            st0 = 0;
+        }
+    }
+#endif
     last_pic_call = now0;
     if (pstate == TP_IDLE) return NULL;
     wd_tick();
@@ -1312,7 +1339,13 @@ const tv_pic_t *tp_picture(void) {
         if (pstate == TP_PLAYING && !paused) {
             int g = ps_last_show ? (int)ticks_to_millisecs(now0 - ps_last_show) : 0; ps_shown++;
             if (g > 100) ps_gap100++; if (g > 200) ps_gap200++; if (g > ps_gapmax) ps_gapmax = g;
-            if (valid) { int l = (int)((clock - pics[best].pts) * 1000); if (l > 100) ps_late100++; if (l > ps_latemax) ps_latemax = l; }
+            if (valid) {
+                /* v1.6: la diferencia se calcula en double y un cuadro con PTS fuera de +-30 s del reloj (cuadro sin sello de tiempo = -1,
+                   salto de linea de tiempo) se cuenta aparte: antes (int)(1e7 s * 1000) desbordaba y mostraba "tarde max 65261714 ms" */
+                double dl = clock - pics[best].pts;
+                if (dl > 30 || dl < -30) { ps_disc++; if (ps_disc <= 3) dlog("estadistica: cuadro con PTS %.2f fuera de rango (reloj %.2f)", pics[best].pts, clock); }
+                else { int l = (int)(dl * 1000); if (l > 100) ps_late100++; if (l > ps_latemax) ps_latemax = l; }
+            }
         }
         ps_last_show = now0;
 #endif
@@ -1425,10 +1458,10 @@ void tp_stats(char *o, int sz) {
 /* ================================================================== interfaz nueva: pausa / vivo / buscar */
 #ifdef HOME_DEMO
 void tp_pstat(char *o, int sz) {   /* una linea con la ventana desde la ultima llamada; reinicia */
-    snprintf(o, sz, "mostrados %d huecos>100ms %d >200ms %d max %d ms | tarde>100ms %d max %d ms | bucle>50ms %d max %d ms | audio min %d blq sin_audio %d | vq min %d sq min %d | seg %d max %d ms lentos %d | dec max %d ms >40ms %d | store espera>30ms %d max %d ms | decod %d desc %d | %.1f fps",
-             ps_shown, ps_gap100, ps_gap200, ps_gapmax, ps_late100, ps_latemax, ps_call50, ps_callmax, ps_aud_min == 9999 ? -1 : ps_aud_min, ps_starve,
+    snprintf(o, sz, "mostrados %d huecos>100ms %d >200ms %d max %d ms | tarde>100ms %d max %d ms (fuera de rango %d) | bucle>50ms %d max %d ms | audio min %d blq sin_audio %d | vq min %d sq min %d | seg %d max %d ms lentos %d | dec max %d ms >40ms %d | store espera>30ms %d max %d ms | decod %d desc %d | %.1f fps",
+             ps_shown, ps_gap100, ps_gap200, ps_gapmax, ps_late100, ps_latemax, ps_disc, ps_call50, ps_callmax, ps_aud_min == 9999 ? -1 : ps_aud_min, ps_starve,
              ps_vq_min == 9999 ? -1 : ps_vq_min, ps_sq_min == 9999 ? -1 : ps_sq_min, ps_seg_n, ps_seg_max, ps_seg_slow, ps_dec_max, ps_dec_slow, ps_store_wait, ps_store_max, nframes, ndropped, fps_val);
-    ps_shown = ps_gap100 = ps_gap200 = ps_gapmax = ps_late100 = ps_latemax = ps_call50 = ps_callmax = 0; ps_starve = 0;
+    ps_disc = ps_shown = ps_gap100 = ps_gap200 = ps_gapmax = ps_late100 = ps_latemax = ps_call50 = ps_callmax = 0; ps_starve = 0;
     ps_aud_min = ps_vq_min = ps_sq_min = 9999; ps_seg_n = ps_seg_max = ps_seg_slow = ps_dec_max = ps_dec_slow = ps_store_wait = ps_store_max = 0;
 }
 #endif
