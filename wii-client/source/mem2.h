@@ -16,5 +16,8 @@ void *twitchwii_mem2_alloc(u32 size, u32 align);
 u32   twitchwii_mem2_bss_start(void);
 u32   twitchwii_mem2_bss_end(void);
 u32   twitchwii_mem2_bss_size(void);
+#ifdef TEST_TXCANARY
+u32   twitchwii_mem2_canary_bad(void);   /* solo pruebas: palabras cambiadas en las tablas grandes */
+#endif
 
 #endif

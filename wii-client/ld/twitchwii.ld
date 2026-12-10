@@ -158,6 +158,20 @@ SECTIONS {
 	   (twitchwii_mem2_init) zeros this range and lowers Arena2Hi. */
 	.bss_mem2 0x92000000 (NOLOAD) : {
 		PROVIDE_HIDDEN(__bss_mem2_start = .);
+		/* r20: tablas de FFT de 16384 a 2097152 puntos (15,9 MB). Ningun decodificador de esta compilacion (AAC/AAC-LATM,
+		   MP3, H.264) pide transformadas de ese tamano (AAC: MDCT de 1024/960/128/120 -> tablas <= 512), asi que nunca se
+		   escriben: van primero y mem2.c deja ese rango dentro de Arena2 (heap). Las chicas, que si se usan, quedan arriba
+		   y fuera del heap. Verificado con -DTEST_TXCANARY (patron intacto tras vivo + VOD). */
+		*(.bss.ff_tx_tab_2097152_*)
+		*(.bss.ff_tx_tab_1048576_*)
+		*(.bss.ff_tx_tab_524288_*)
+		*(.bss.ff_tx_tab_262144_*)
+		*(.bss.ff_tx_tab_131072_*)
+		*(.bss.ff_tx_tab_65536_*)
+		*(.bss.ff_tx_tab_32768_*)
+		*(.bss.ff_tx_tab_16384_*)
+		. = ALIGN(32);
+		PROVIDE_HIDDEN(__bss_mem2_used_start = .);
 		*(.bss.ff_tx_tab_*)
 		*(.mem2bss .mem2bss.*)
 		. = ALIGN(32);
