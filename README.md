@@ -1,6 +1,19 @@
 # TwitchWii
 Unofficial Twitch client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams and recent VODs, play a channel's most popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Twitch-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on twitch.tv from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD) or a Homebrew Channel app. Since v1.4 it has a new 16:9 interface and runs on Wii, vWii (Wii U) and Wii mini (IOS58); see below.
 
+## What's new in v1.6
+
+Smoother playback, chat replay on VODs, a faster emote picker and a more reliable exit. The Homebrew Channel app lives in `apps/TwitchWii/`; the WAD (Title ID `TTVW`) replaces the earlier channel.
+
+- **Less stutter in live streams and VODs.** The network and demux threads now yield the CPU in short slices, so a large segment download or demux burst no longer starves the video thread. Decoded frames moved to MEM2 (8 instead of fewer), and after the audio runs dry the player waits for a ~2 s cushion before it resumes, instead of resuming with the first block and running dry again on every segment.
+- **The pointer no longer slows the video.** Moving the Wii Remote pointer over the player used to redraw the whole player screen on every move; now only the cursor is redrawn.
+- **Chat replay on VODs.** Past broadcasts show their original live chat in the chat panel, synced to the playback position. It follows seeks and pauses, with the same names, colors and emotes as live chat. + shows or hides it. If a VOD has no chat data, a short message says so. Clips have no chat.
+- **Faster emote picker.** While the picker is open, emote downloads run on all download threads at a higher priority. The next rows are prefetched, and images are saved to the SD/USB cache in the background, so a page that was seen before fills almost at once.
+- **Reliable exit.** Leaving the app stops the player, chat and download threads with time limits instead of waiting forever for them. If the exit still takes more than 6 s, it is forced. The app returns to the Homebrew Channel, or to the Wii Menu from the WAD.
+- Version 1.6 in `meta.xml` and on screen.
+
+> Measured in the Dolphin emulator, not on a real console. Real Wii timings (especially network and emote downloads) will differ.
+
 ## What's new in v1.5
 
 A featured carousel on Home, a visible pointer in the player and a WAD that saves to the Wii's internal memory. The Homebrew Channel app lives in `apps/TwitchWii/`; the WAD (Title ID `TTVW`) replaces the v1.4 channel.
