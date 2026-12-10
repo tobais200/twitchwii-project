@@ -258,7 +258,10 @@ static void *replay_thread(void *a) {
     u64 retry_t = 0;
     rp_status(0, T("Cargando el chat del video..."));
     while (run) {
-        double pos = tp_position(); if (pos < 0) pos = 0;
+        double pos = tp_chat_position(); if (pos < 0) pos = 0;
+#ifdef HOME_DEMO
+        { static u64 lt = 0; if (!lt || ticks_to_millisecs(gettime() - lt) >= 2000) { lt = gettime(); dlog("chat replay: posicion usada %.1f s | reloj de audio %.1f s", pos, tp_position()); } }
+#endif
         if (!reset && !empty && (pos < disp - 1.5 || (more && pos > (fetched_to > disp ? fetched_to : disp) + 25))) { reset = 1; dlog("chat replay: salto a %.0f s (antes %.0f, bajado hasta %.0f)", pos, disp, fetched_to); }
         if (reset) {
             rp_clear(); rb_h = rb_n = 0; cursor[0] = 0; more = 1; empty = 0;

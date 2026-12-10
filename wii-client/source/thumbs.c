@@ -40,7 +40,8 @@
 
 #include <malloc.h>
 #define NSLOT 128
-#define NWORK 3
+#define NWORK_BASE 3                       /* hilos siempre activos */
+#define NWORK 6                            /* v1.6: +3 solo con el selector de emotes abierto (descargas en paralelo) */
 #define MAXIMG (4 * 1024 * 1024)
 #define DISK_TTL (7 * 86400)
 #define EMOTE_H 32
@@ -491,12 +492,18 @@ static void *thread(void *a) {
     while (1) {
         int i, pick = -1, g;
         char url[940];
+        if (w->id >= NWORK_BASE && !burst) {   /* hilo extra con el selector cerrado: suelta la conexion y la memoria y espera */
+            if (w->c) { curl_easy_cleanup(w->c); w->c = NULL; }
+            if (w->cap > 128 * 1024) { unsigned char *nb = realloc(w->buf, 128 * 1024); if (nb) { w->buf = nb; w->cap = 128 * 1024; } }
+            usleep(50000); continue;
+        }
         LWP_MutexLock(mtx);
         for (i = 0; i < NSLOT; i++) {
             slot_t *s = &slots[i];
             if (s->state != S_WANT) continue;
             if (paused && !(s->emote && (w->id == 0 || s->emote == 2))) continue;   /* durante el video solo emotes (los del selector, en paralelo) */
             if (s->emote == 1 && w->id != 0 && !paused) continue;   /* emotes del chat: siempre en un solo hilo */
+            if (w->id >= NWORK_BASE && (s->emote != 2 || !burst)) continue;   /* v1.6: los hilos extra solo bajan emotes del selector */
             if (pick < 0 || s->used > slots[pick].used || (s->used == slots[pick].used && s->seq < slots[pick].seq)) pick = i;
         }
         if (pick >= 0) {
@@ -575,9 +582,9 @@ void thumbs_init(void) {
     { char d[2][96], fn[128]; if (fs_data_dirs(TV_APP_NAME, d, 1) > 0) { snprintf(fn, sizeof(fn), "%simgtrace.log", d[0]); trace = fopen(fn, "w"); } }
     TLOG("thumbs: %d hilos, %d slots, cache disco", NWORK, NSLOT);
 #endif
-    for (int i = 0; i < NWORK; i++) {
-        workers[i].th = LWP_THREAD_NULL;
-        workers[i].id = i; workers[i].cap = 256 * 1024; workers[i].buf = malloc(workers[i].cap);
+    for (int i = 0; i < NWORK; i++) { workers[i].th = LWP_THREAD_NULL; workers[i].id = i; }   /* los extra (>= NWORK_BASE) se crean al abrir el selector */
+    for (int i = 0; i < NWORK_BASE; i++) {
+        workers[i].cap = 256 * 1024; workers[i].buf = malloc(workers[i].cap);
         if (!workers[i].buf) workers[i].cap = 0;
         LWP_CreateThread(&workers[i].th, thread, &workers[i], NULL, 128 * 1024, 30);
     }
@@ -609,6 +616,11 @@ void thumbs_pause(int p) {
 void thumbs_emote_burst(int on) {
     if (on == burst) return;
     burst = on;
+    if (on) for (int i = NWORK_BASE; i < NWORK; i++) if (workers[i].th == LWP_THREAD_NULL) {   /* primera vez: crear los hilos extra */
+        workers[i].cap = 128 * 1024; workers[i].buf = malloc(workers[i].cap);
+        if (!workers[i].buf) { workers[i].cap = 0; continue; }
+        if (LWP_CreateThread(&workers[i].th, thread, &workers[i], NULL, 128 * 1024, 58) < 0) { workers[i].th = LWP_THREAD_NULL; free(workers[i].buf); workers[i].buf = NULL; workers[i].cap = 0; }
+    }
     for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL) LWP_SetThreadPriority(workers[i].th, on ? 58 : 30);
 }
 /* v1.6: salida de la app. gen++ aborta por el callback de progreso toda descarga en curso (tambien emotes), los hilos

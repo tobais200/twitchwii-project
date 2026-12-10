@@ -104,6 +104,7 @@ static volatile const char *dbg_dmx = "", *dbg_net = "", *dbg_vid = "";
 #else
 #define DW(v, str) do { } while (0)
 #endif
+static volatile double vshown_pts = 0; static volatile int vshown_ok = 0;   /* v1.6: PTS del ultimo cuadro mostrado (chat de VOD) */
 static volatile int wait_pic = 0;   /* abriendo / buscando: todavia no se mostro un cuadro nuevo */
 static u64 wait_t = 0;               /* cuando empezo esa espera */
 volatile u32 tp_dec_us = 0;
@@ -269,9 +270,13 @@ void tp_init(void) {
     ASND_Init();
     ASND_Pause(0);
     LWP_MutexInit(&mtx, false);
-    for (i = 0; i < NBLK; i++) {
-        blk[i] = memalign(32, BLKBYTES);
-        memset(blk[i], 0, BLKBYTES);
+    {   /* v1.6: el anillo de audio (NBLK x 8 KB = 512 KB) va a MEM2 (un solo bloque, el DSP lo lee igual); antes ocupaba MEM1 */
+        unsigned char *ab = twitchwii_mem2_alloc((u32)BLKBYTES * NBLK, 32);
+        for (i = 0; i < NBLK; i++) {
+            if (ab) blk[i] = (short *)(ab + (size_t)BLKBYTES * i);
+            else { blk[i] = memalign(32, BLKBYTES); memset(blk[i], 0, BLKBYTES); }
+        }
+        dlog("tvplayer: anillo de audio %d KB en %s", NBLK * BLKBYTES / 1024, ab ? "MEM2" : "MEM1");
     }
     {   /* v1.6: los cuadros decodificados van a MEM2 (un solo bloque); si no hay, a MEM1 como antes */
         const u32 per = PIC_MAXW * PIC_MAXH + 2 * (PIC_MAXW * PIC_MAXH / 4);
@@ -1092,8 +1097,15 @@ static void *vid_thread_body(void *arg) {
     AVFrame *fr = av_frame_alloc();
     u64 last_store = 0;
     long long dec_gen = -1;
+#ifdef HOME_DEMO
+    int vstall = 0;   /* solo pruebas: tras buscar en un VOD, el video se atasca N s (el audio sigue) para verificar el chat */
+    { char b[16] = ""; if (vod_mode == 1 && skip_rel > 0.05 && sh_cfg_read("prueba-vstall.txt", b, sizeof b)) vstall = atoi(b); }
+#endif
     (void)arg;
     while (!abort_req) {
+#ifdef HOME_DEMO
+        if (vstall > 0 && vq_r != vq_w) { dlog("prueba: video atascado %d s", vstall); for (int k = 0; k < vstall * 20 && !abort_req; k++) usleep(50000); vstall = 0; dlog("prueba: video libre"); }
+#endif
         if (vq_r == vq_w || paused) { DW(vid, "sin-paquetes"); usleep(4000); continue; }
         DW(vid, "dec");
         AVPacket *pk = vq[vq_r];
@@ -1193,7 +1205,7 @@ static void join_and_clean(void) {
     vq_r = vq_w = 0; vq_needkey = 0; vq_bytes = 0; reopen_req = 0;
     if (vpar) avcodec_parameters_free(&vpar);
     for (i = 0; i < NPIC; i++) pic_state[i] = P_FREE;
-    cur_pic = -1; anchor_ok = 0;
+    cur_pic = -1; anchor_ok = 0; vshown_ok = 0;
     net_eof = 0; playlist_complete = 0; pts_first_ok = 0;
     has_audio = has_video = 0; stream_w = stream_h = 0;
     fps_val = 0; fps_cnt = 0; fps_t = 0;
@@ -1335,6 +1347,7 @@ const tv_pic_t *tp_picture(void) {
         pic_state[best] = P_CUR;
         cur_pic = best;
         nshown++; fps_cnt++;
+        if (pics[best].pts >= 0) { vshown_pts = pics[best].pts; vshown_ok = 1; }
 #ifdef HOME_DEMO
         if (pstate == TP_PLAYING && !paused) {
             int g = ps_last_show ? (int)ticks_to_millisecs(now0 - ps_last_show) : 0; ps_shown++;
@@ -1527,11 +1540,29 @@ double tp_position(void) {
     if (vod_total > 0 && p > vod_total) p = vod_total;
     return p;
 }
+/* v1.6: posicion para el chat del VOD. Sigue el PTS del ultimo cuadro de video MOSTRADO, no el reloj del audio: si el video se
+   atasca (tras buscar hace falta una clave, o la CPU no da) el audio sigue sonando y el reloj corria hasta ~10 s por delante,
+   y el chat salia adelantado hasta que volvia el video. Asi el chat espera al video y, mientras no haya un cuadro nuevo,
+   se queda en el punto pedido. Sin video (solo audio, canal sin pista de video) se usa el reloj del audio como antes. */
+double tp_chat_position(void) {
+    if (!vod_mode) return 0;
+    if (seek_disp >= 0) return seek_disp;                     /* buscando: el punto pedido */
+#ifdef HOME_DEMO
+    { static int am = -1; if (am < 0) { char b[16] = ""; am = sh_cfg_read("prueba-chatpos.txt", b, sizeof b) && !strcmp(b, "audio"); } if (am) return tp_position(); }
+#endif
+    int video = cur_vmode != VM_AUDIO && (has_video || (wait_pic && ticks_to_millisecs(gettime() - wait_t) < 6000));
+    if (!video) return tp_position();
+    if (!vshown_ok || !pts_first_ok) return seek_base + skip_rel;   /* aun no se mostro un cuadro desde el inicio/la busqueda */
+    double p = seek_base + (vshown_pts - pts_first);
+    if (p < 0) p = 0;
+    if (vod_total > 0 && p > vod_total) p = vod_total;
+    return p;
+}
 void tp_seek(double t) {
     if (!vod_mode || pstate == TP_IDLE) return;
     if (t < 0) t = 0;
     if (vod_total > 1 && t > vod_total - 1) t = vod_total - 1;
-    seek_disp = t;
+    seek_disp = t; vshown_ok = 0;
     if (vod_mode == 2) { seek_base = 0; skip_rel = t; }
     else { seek_target = t; seek_base = t; skip_rel = 0; }
     if (pstate == TP_ENDED) { pstate = TP_CONNECTING; wd_phase = 1; wd_t = gettime() - (u64)secs_to_ticks(1); abort_req = 1; snprintf(pstatus, sizeof(pstatus), "%s", T("Buscando...")); }

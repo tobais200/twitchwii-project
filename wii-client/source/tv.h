@@ -334,6 +334,7 @@ double tp_duration(void);     /* VOD/clip: duracion total (0 si no se sabe) */
 void   tp_shutdown(void);      /* v1.6: parada acotada para salir de la app (sin join) */
 void   thumbs_shutdown(void);  /* v1.6: aborta las descargas en curso y espera un tiempo acotado */
 double tp_position(void);     /* VOD/clip: posicion actual */
+double tp_chat_position(void); /* v1.6: VOD: posicion del ultimo cuadro de video mostrado (el chat espera al video) */
 void   tp_seek(double t);
 void   tp_set_quality(int q); /* 0 automatica, 1 liviana (160p), 2 solo audio */
 int    tp_quality(void);
