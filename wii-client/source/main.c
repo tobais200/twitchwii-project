@@ -1783,6 +1783,7 @@ int main(int argc, char **argv) {
     fat_ok = fatInitDefault();
     tp_init();
     curl_global_init(CURL_GLOBAL_DEFAULT);
+    { extern void sh_ca_init(void); sh_ca_init(); }   /* r22: lista de CA leida una sola vez (antes en cada conexion TLS) */
     i18n_init();               /* default: Wii system language (Spanish/French/German/Italian/Dutch), English otherwise */
     k_lang_default_from_ui();  /* stream-language filter default follows it until the user picks one */
     nand_ok = nandfs_init();   /* canal WAD: guardar en la memoria interna si no hay SD ni USB (Wii mini) */

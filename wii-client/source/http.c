@@ -18,6 +18,34 @@
 
 #include "cacert_pem.h"
 #include "tv.h"
+#include "clock_sync.h"
+#include "dlog.h"
+#include <mbedtls/x509_crt.h>
+
+/* r22 (Ronda 25 nota 4): la lista de CA se lee UNA vez (sh_ca_init, al arrancar, antes de cualquier hilo de red) y todas las conexiones
+   usan esa cadena (clock_ctx -> mbedtls_ssl_conf_ca_chain). Antes curl copiaba y releia el blob en cada conexion TLS: ~1,8 MB por
+   conexion viva en ~1600 bloques chicos (memtrace r22-M1: mbedtls_x509_crt_parse_der_internal / mpi_grow / blobdup), y al cerrarse
+   dejaban huecos. La verificacion no cambia (misma lista, misma verificacion de cadena, nombre y fechas). Si la lectura falla, cada
+   conexion vuelve a usar el blob como antes. */
+static mbedtls_x509_crt sh_ca; static int sh_ca_ok = 0;
+void sh_ca_init(void) {
+    if (sh_ca_ok) return;
+    unsigned char *b = malloc(cacert_pem_size + 1);
+    if (!b) return;
+    memcpy(b, cacert_pem, cacert_pem_size); b[cacert_pem_size] = 0;
+    mbedtls_x509_crt_init(&sh_ca);
+    int r = mbedtls_x509_crt_parse(&sh_ca, b, cacert_pem_size + 1);
+    free(b);
+    if (r < 0 || !sh_ca.version) { mbedtls_x509_crt_free(&sh_ca); return; }
+    sh_ca_ok = 1; sh_clock_set_ca(&sh_ca);
+    { int n = 0; const mbedtls_x509_crt *c; for (c = &sh_ca; c && c->version; c = c->next) n++; dlog("tls: %d CA leidas una vez (%d no se pudieron leer)", n, r); }
+}
+static void sh_set_ca(CURL *curl) {
+    if (sh_ca_ok) { curl_easy_setopt(curl, CURLOPT_CAINFO, NULL); curl_easy_setopt(curl, CURLOPT_CAPATH, NULL); return; }   /* la pone clock_ctx */
+    struct curl_blob ca;
+    ca.data = (void *)cacert_pem; ca.len = cacert_pem_size; ca.flags = CURL_BLOB_NOCOPY;
+    curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &ca);
+}
 
 #define SH_MAX_RESP (2 * 1024 * 1024)
 
@@ -79,7 +107,6 @@ void sh_net_hold(int on) { net_hold = on; }
 
 int sh_request(const char *method, const char *url, const char *const *headers,
                const char *body, const char *ua, sh_resp_t *r) {
-    struct curl_blob ca;
     struct curl_slist *hl = NULL;
     CURL *curl;
     char errbuf[CURL_ERROR_SIZE];
@@ -94,10 +121,9 @@ int sh_request(const char *method, const char *url, const char *const *headers,
     curl = curl_easy_init();
     if (!curl) { r->res = CURLE_FAILED_INIT; snprintf(r->err, sizeof(r->err), T("No se pudo iniciar libcurl.")); return r->res; }
     errbuf[0] = 0;
-    ca.data = (void *)cacert_pem; ca.len = cacert_pem_size; ca.flags = CURL_BLOB_NOCOPY;
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, ua ? ua : TV_UA);
-    curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &ca);
+    sh_set_ca(curl);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
     sh_clock_attach(curl);
@@ -163,11 +189,9 @@ void sh_error_text(const sh_resp_t *r, char *out, int outsz) {
 }
 
 void sh_curl_common(void *c, char *errbuf) {
-    struct curl_blob ca;
     CURL *curl = (CURL *)c;
-    ca.data = (void *)cacert_pem; ca.len = cacert_pem_size; ca.flags = CURL_BLOB_NOCOPY;
     curl_easy_setopt(curl, CURLOPT_USERAGENT, TV_UA);
-    curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &ca);
+    sh_set_ca(curl);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
     sh_clock_attach(curl);

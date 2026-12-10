@@ -76,9 +76,15 @@ static int clock_verify(void *ctx,mbedtls_x509_crt *crt,int depth,uint32_t *flag
     if(now-SH_CLOCK_GRACE>to) *flags |= MBEDTLS_X509_BADCERT_EXPIRED;
     return 0;
 }
+static mbedtls_x509_crt *shared_ca;
+void sh_clock_set_ca(void *crt) { shared_ca=(mbedtls_x509_crt *)crt; }
 static CURLcode clock_ctx(CURL *c,void *config,void *opaque) {
     (void)c;(void)opaque;
     mbedtls_ssl_conf_verify((mbedtls_ssl_config *)config,clock_verify,NULL);
+    /* r22: la cadena de confianza leida una vez al arrancar (solo lectura, la comparten todas las conexiones). Antes cada conexion
+       TLS copiaba el blob (~200 KB) y lo volvia a leer: ~1,6 MB en ~1600 bloques chicos por conexion viva, que al cerrarse
+       fragmentaban el heap (Ronda 25 nota 4: MEM2 sin tomar 41,9 -> 34,4 MB con mucho chat). */
+    if(shared_ca) mbedtls_ssl_conf_ca_chain((mbedtls_ssl_config *)config,shared_ca,NULL);
     return CURLE_OK;
 }
 void sh_clock_attach(void *c) {
