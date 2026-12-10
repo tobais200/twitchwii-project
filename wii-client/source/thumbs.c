@@ -87,15 +87,21 @@ static const kimg_t *get_impl(const char *path, int emote);
 #if defined(IMGTRACE) || defined(IMGBENCH)
 static u64 t0;
 static FILE *trace;
+static char trace_fn[128];   /* se reabre en cada linea: la SD de la Wii (libfat) no vuelca el archivo abierto aunque se haga fflush */
 static mutex_t tmtx;
 static void tlog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #include <stdarg.h>
 static void tlog(const char *fmt, ...) {
     if (!trace) return;
     va_list ap; LWP_MutexLock(tmtx);
-    fprintf(trace, "[%7u] ", (unsigned)ticks_to_millisecs(gettime() - t0));
-    va_start(ap, fmt); vfprintf(trace, fmt, ap); va_end(ap);
-    fputc('\n', trace); fflush(trace); LWP_MutexUnlock(tmtx);
+    unsigned ms = (unsigned)ticks_to_millisecs(gettime() - t0);
+    fclose(trace); trace = fopen(trace_fn, "a");
+    if (trace) {
+        fprintf(trace, "[%7u] ", ms);
+        va_start(ap, fmt); vfprintf(trace, fmt, ap); va_end(ap);
+        fputc('\n', trace); fclose(trace); trace = fopen(trace_fn, "a");
+    }
+    LWP_MutexUnlock(tmtx);
 }
 #define TLOG(...) tlog(__VA_ARGS__)
 #else
@@ -598,7 +604,7 @@ void thumbs_init(void) {
 #if defined(IMGTRACE) || defined(IMGBENCH)
     LWP_MutexInit(&tmtx, false);
     t0 = gettime();
-    { char d[2][96], fn[128]; if (fs_data_dirs(TV_APP_NAME, d, 1) > 0) { snprintf(fn, sizeof(fn), "%simgtrace.log", d[0]); trace = fopen(fn, "w"); } }
+    { char d[2][96], fn[128]; if (fs_data_dirs(TV_APP_NAME, d, 1) > 0) { snprintf(fn, sizeof(fn), "%simgtrace.log", d[0]); snprintf(trace_fn, sizeof(trace_fn), "%s", fn); trace = fopen(fn, "w"); } }
     TLOG("thumbs: %d hilos, %d slots, cache disco", NWORK, NSLOT);
 #endif
     for (int i = 0; i < NWORK; i++) { workers[i].th = LWP_THREAD_NULL; workers[i].id = i; }   /* los extra (>= NWORK_BASE) se crean al abrir el selector */
