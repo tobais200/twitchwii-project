@@ -81,8 +81,10 @@ static volatile int blk_peak[NBLK];
 #define RATE_AD     44800
 #define RATE_CATCH  46080
 #define CATCH_FULL  110
+#define CATCH_LOW   64                  /* r20: ~2,7 s */
 static volatile int a_rate = RATE_NORMAL;
 static volatile u64 catch_until = 0;
+static int catch_on = 0; static u64 catch_t = 0;   /* r20: histeresis del recupero */
 static volatile u8 blk_ad[NBLK];
 static volatile int dmx_ad = 0, net_ad = 0;
 static volatile u32 rate_ad_blk = 0, rate_catch_blk = 0;   /* bloques reproducidos a cada velocidad (estadistica) */
@@ -310,7 +312,17 @@ static void rate_pick(int k) {
         /* tope de 90 s seguidos (~6 s ganados): si Twitch cambiara el titulo de los segmentos del vivo y todo pareciera anuncio,
            el canal no queda entero a 0,933x ni se va atrasando del borde */
         if (blk_ad[k] && ticks_to_millisecs(gettime() - ad_t0) < 90000) want = RATE_AD;
-        else if (catch_until && gettime() < catch_until && full_blocks_isr() < CATCH_FULL) want = RATE_CATCH;
+        else if (catch_until && gettime() < catch_until) {
+            /* r20 (F): el anillo sube a ~125 cada vez que entra un segmento y baja hasta el proximo: con un solo umbral (110) la
+               velocidad cambiaba cada ~1,5 s (r20-F: 38 cambios en 40 s). Ahora con histeresis: entra con menos de CATCH_LOW, sale
+               con CATCH_FULL o mas, y cada estado dura al menos 4 s. */
+            int fb = full_blocks_isr(); u64 now = gettime();
+            if (!catch_t || ticks_to_millisecs(now - catch_t) >= 4000) {
+                if (!catch_on && fb < CATCH_LOW) { catch_on = 1; catch_t = now; }
+                else if (catch_on && fb >= CATCH_FULL) { catch_on = 0; catch_t = now; }
+            }
+            if (catch_on) want = RATE_CATCH;
+        } else catch_on = 0;
     }
     if (want == RATE_AD) rate_ad_blk++; else if (want == RATE_CATCH) rate_catch_blk++;
     if (want != a_rate) {
@@ -368,7 +380,7 @@ static void voice_reset(void) {
     for (i = 0; i < NBLK; i++) blk_state[i] = B_FREE;
     play_next = 0; wr_blk = 0; wr_fill = 0; starved = 0; clk_valid = 0; alevel = 0;
     memset(starve_hist, 0, sizeof starve_hist); starve_hi = 0; resume_need = RESUME_BLK;
-    a_rate = RATE_NORMAL; catch_until = 0; dmx_ad = 0;
+    a_rate = RATE_NORMAL; catch_until = 0; dmx_ad = 0; catch_on = 0; catch_t = 0;
 }
 
 static int full_blocks(void) {
