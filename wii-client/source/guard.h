@@ -3,6 +3,7 @@
 #define GUARD_H
 #include <gccore.h>
 void guard_init(void);                 /* desde main(), despues de WPAD_Init y dlog_init */
+void guard_exiting(void);              /* v1.6: empieza la salida: si no termina en 6 s el vigilante sale por la fuerza */
 void guard_beat(void);                 /* latido: solo cuenta si lo llama el hilo principal */
 void guard_where(const char *w);       /* donde esta el hilo principal (para el log) */
 const char *guard_get_where(void);

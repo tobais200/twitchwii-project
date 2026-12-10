@@ -9,6 +9,10 @@
 #include <ogc/lwp_watchdog.h>
 #include <gccore.h>
 #include <wiiuse/wpad.h>
+#include "dlog.h"
+#ifdef HOME_DEMO
+int demo_emote_auto = 0;
+#endif
 
 #define EH 18          /* alto del emote dibujado */
 #define LH_EMO 20      /* alto de linea si hay emotes cargados */
@@ -204,10 +208,14 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
     static int grp = 0, top = 0;
     int sel = sel_io ? *sel_io : 0, res = -1, done = 0, i;
     int idx[400], cnt[8] = { 0 };
+#ifdef HOME_DEMO
+    u64 ep_t0 = gettime(), ep_full = 0, ep_log = 0; int ep_first = 0, ep_vis = 0, ep_ok = 0;
+#endif
     for (i = 0; i < n; i++) if (it[i].group < 8) cnt[it[i].group]++;
     if (grp >= ng || !cnt[grp]) for (grp = 0; grp < ng && !cnt[grp]; grp++) ;
     if (grp >= ng) return -1;
     { int k; for (k = 0; k < 2; k++) { in_poll(); VIDEO_WaitVSync(); } }
+    thumbs_emote_burst(1);
     while (SYS_MainLoop() && !done) {
         u32 d = in_poll();
         int key, m = 0, hov_any = 0;
@@ -242,6 +250,9 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
         }
         /* grilla */
         gfx_rrect(gx - 6, gy - 6, cols * cell + 12, rows * cell + 12, 10, 0x0B0B0E, 255);
+#ifdef HOME_DEMO
+        ep_vis = ep_ok = 0;
+#endif
         for (int r = 0; r < rows; r++) for (int c = 0; c < cols; c++) {
             int k = (top + r) * cols + c;
             if (k >= m) break;
@@ -251,6 +262,9 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
             if (hov) { sel = k; hov_any = 1; }
             if (k == sel) { gfx_rrect(x, y, cell - 2, cell - 2, 8, C_PANEL2, 255); gfx_rframe(x, y, cell - 2, cell - 2, 8, 2, C_ACCENT, 255); }
             char url[200]; const kimg_t *im = emote_url(e->id, url, sizeof url) ? emote_get(url) : NULL;
+#ifdef HOME_DEMO
+            ep_vis++; if (im && im->h > 0) ep_ok++;
+#endif
             if (im && im->h > 0) {
                 int h = 32, w = im->w * 32 / im->h; if (w > cell - 8) { w = cell - 8; h = im->h * w / im->w; }
                 gfx_blit_scaled(im->px, im->w, im->h, x + (cell - 2 - w) / 2, y + (cell - 2 - h) / 2, w, h);
@@ -259,6 +273,11 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
             }
             if (e->locked) { gfx_rect_a(x + 2, y + 2, cell - 6, cell - 6, 0, 110); gfx_icon(IC_LOCK, x + cell - 13, y + 11, 12, C_WARN); }
             if (hov && (d & WPAD_BUTTON_A) && !UI.consumed) { res = idx[k]; done = 1; }
+        }
+        /* v1.6: precarga las dos filas siguientes y la fila anterior (la pagina de abajo ya esta lista al desplazar) */
+        for (int r2 = top + rows; r2 < top + rows + 3; r2++) for (int c2 = 0; c2 < cols; c2++) {
+            int k2 = r2 * cols + c2; char u2[200];
+            if (k2 < m && emote_url(it[idx[k2]].id, u2, sizeof u2)) emote_prefetch(u2);
         }
         /* desplazamiento con el puntero */
         int ax = gx + cols * cell + 12;
@@ -278,11 +297,21 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
             gfx_text_fit(&font_bold, px + 22, py + ph - 52, l, e->locked ? C_WARN : C_TEXT, pw - 44);
         }
         gfx_text_c(&font_small, SCR_W / 2, py + ph - 22, T("A: insertar   B: cerrar   +/-: grupo   cruz: mover"), C_FAINT);
+#ifdef HOME_DEMO
+        {   /* medicion: tiempo hasta llenar la pagina visible (prueba en Dolphin) */
+            u32 el = (u32)ticks_to_millisecs(gettime() - ep_t0);
+            if (ep_ok && !ep_first) { ep_first = 1; dlog("emotes: primera imagen a los %u ms", el); }
+            if (ep_vis && ep_ok == ep_vis && !ep_full) { ep_full = gettime(); dlog("emotes: PAGINA COMPLETA %d/%d a los %u ms (grupo %d)", ep_ok, ep_vis, el, grp); }
+            else if (!ep_full && ticks_to_millisecs(gettime() - ep_log) >= 5000) { ep_log = gettime(); dlog("emotes: %d/%d a los %u ms", ep_ok, ep_vis, el); }
+            if ((ep_full && ticks_to_millisecs(gettime() - ep_full) > 2500 && demo_emote_auto) || el > 300000) done = 1;
+        }
+#endif
         ui_present();
         if (!done && (d & WPAD_BUTTON_A) && !UI.consumed && m > 0 && !hov_any) { res = idx[sel]; done = 1; }
         if (ng2 != grp) { grp = ng2; sel = 0; top = 0; }
     }
     if (sel_io) *sel_io = sel;
+    thumbs_emote_burst(0);
     { int k; for (k = 0; k < 2; k++) { in_poll(); VIDEO_WaitVSync(); } }
     return res;
 }

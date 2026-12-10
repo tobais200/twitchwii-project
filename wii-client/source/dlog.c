@@ -96,26 +96,74 @@ void dlog(const char *fmt, ...) {
     LWP_MutexUnlock(m);
 }
 
-void dlog_flush(int force) {
+/* v1.6: fopen/fwrite/fclose en la SD (FAT: recorrer la cadena de clusters, escribir, actualizar la entrada y la FAT) tarda
+   20-100 ms en la Wii real. Cada 2 s eso congelaba el bucle principal -> un tiron periodico al mirar un stream. Ahora el volcado
+   periodico lo hace un hilo de baja prioridad; el volcado forzado (salida, cierre, fallo) sigue siendo sincrono. */
+static mutex_t fm;
+static lwp_t bg_th;
+static volatile int bg_req = 0, bg_up = 0;
+
+static void flush_now(void) {
     static char out[DLOG_BUF];
     int n, dr;
-    if (!on) return;
-    u64 now = gettime();
-    if (!force && ticks_to_millisecs(now - last_flush) < 2000) return;
-    last_flush = now;
+    LWP_MutexLock(fm);
     LWP_MutexLock(m);
     n = blen; dr = dropped;
     if (n) memcpy(out, buf, n);
     blen = 0; dropped = 0;
     LWP_MutexUnlock(m);
-    if (!n && !dr) return;
-    if (written > DLOG_MAX) return;
-    char lp[80]; snprintf(lp, sizeof(lp), "%slog.txt", dlog_dir);
-    FILE *f = fopen(lp, "a");
-    if (!f) return;
-    if (n) fwrite(out, 1, n, f);
-    if (dr) fprintf(f, "(%d lineas perdidas: buffer lleno)\n", dr);
-    written += n;
-    if (written > DLOG_MAX) fputs("(log.txt llego a 1 MB: no se escribe mas en esta sesion)\n", f);
-    fclose(f);
+    if ((n || dr) && written <= DLOG_MAX) {
+        char lp[80]; snprintf(lp, sizeof(lp), "%slog.txt", dlog_dir);
+        FILE *f = fopen(lp, "a");
+        if (f) {
+            if (n) fwrite(out, 1, n, f);
+            if (dr) fprintf(f, "(%d lineas perdidas: buffer lleno)\n", dr);
+            written += n;
+            if (written > DLOG_MAX) fputs("(log.txt llego a 1 MB: no se escribe mas en esta sesion)\n", f);
+            fclose(f);
+        }
+    }
+    LWP_MutexUnlock(fm);
+}
+
+static void *bg_run(void *a) {
+    (void)a;
+    while (1) { if (bg_req) { bg_req = 0; flush_now(); } usleep(100000); }
+    return NULL;
+}
+
+void dlog_flush(int force) {
+    if (!on) return;
+    u64 now = gettime();
+    if (!force && ticks_to_millisecs(now - last_flush) < 2000) return;
+    last_flush = now;
+    if (!force) {
+        if (!bg_up) {
+            LWP_MutexInit(&fm, true);
+            if (LWP_CreateThread(&bg_th, bg_run, NULL, NULL, 8 * 1024, 30) == 0) bg_up = 1;
+            else { LWP_MutexDestroy(fm); }
+        }
+        if (bg_up) { bg_req = 1; return; }
+        /* sin hilo: volcado directo como antes (fm no inicializado -> usar camino simple) */
+    }
+    if (bg_up) { flush_now(); return; }
+    {
+        static char out[DLOG_BUF];
+        int n, dr;
+        LWP_MutexLock(m);
+        n = blen; dr = dropped;
+        if (n) memcpy(out, buf, n);
+        blen = 0; dropped = 0;
+        LWP_MutexUnlock(m);
+        if (!n && !dr) return;
+        if (written > DLOG_MAX) return;
+        char lp[80]; snprintf(lp, sizeof(lp), "%slog.txt", dlog_dir);
+        FILE *f = fopen(lp, "a");
+        if (!f) return;
+        if (n) fwrite(out, 1, n, f);
+        if (dr) fprintf(f, "(%d lineas perdidas: buffer lleno)\n", dr);
+        written += n;
+        if (written > DLOG_MAX) fputs("(log.txt llego a 1 MB: no se escribe mas en esta sesion)\n", f);
+        fclose(f);
+    }
 }

@@ -11,6 +11,8 @@
 #define _GNU_SOURCE
 #include "hwcompat.h"
 #include <stdio.h>
+#include <math.h>
+#include <asndlib.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -743,6 +745,8 @@ static void start_vod(int i) {
     tp_set_limits(360, "");
     tp_play(url, VM_AUTO);
     chat_stop();
+    watch_details = k_chat_on; watch_chat_started = watch_details;   /* v1.6: repeticion del chat del VOD */
+    if (watch_chat_started) chat_replay_start(pvod.id);
     playing = 1;
     screen = SCR_WATCH;
     osd_t = gettime();
@@ -1077,7 +1081,7 @@ static void draw_vu(int x, int y, int w, int h) {
         gfx_rrect(x + i * (bw + 2), y, bw, h, 2, on ? (i > 12 ? C_LIVE : C_ACCENT) : C_PANEL2, 255);
     }
 }
-static int chat_layout(void) { return watch_details && !watching_vod; }
+static int chat_layout(void) { return watch_details && !watching_clip; }   /* v1.6: los VODs tambien (repeticion del chat); los clips no */
 static void watch_status(char *s, int sz) {
     if (tp_state() == TP_ERROR) snprintf(s, sz, T("Se cort\xc3\xb3: %s"), tp_error());
     else snprintf(s, sz, T("%s \xc2\xb7 %s \xc2\xb7 %.0f fps \xc2\xb7 vol %d%%"), tp_status(),
@@ -1204,8 +1208,22 @@ static void draw_wait_pill(int cx, int cy) {
     ui_spinner(x + 30, y + h / 2, 13);
     text_bold(&font_bold, x + 54, y + (h - font_bold.line_h) / 2, st, C_TEXT);
 }
-static int watch_frame(int input) {
+/* v1.6: mover el puntero sobre el video NO redibuja la interfaz. Antes cada movimiento (>=2 px) marcaba "input" y el cuadro
+   rehacia el panel de datos, el chat, toda la cache YUYV (480 filas) y el XFB completo, en cada vuelta del bucle: con el puntero
+   en movimiento el hilo principal se llevaba la CPU del decodificador y los FPS del stream caian. Ahora, si el puntero se mueve
+   solo por encima del video (sin botones ni hover que cambie), se borra y se vuelve a dibujar solo la flecha (22x32 px) en el
+   lienzo/cache y se compone el video como en cualquier cuadro nuevo. Sobre los paneles / la barra, el redibujo completo se
+   limita a ~25 por segundo. */
+static int ptr_bx = 0, ptr_by = 0, ptr_bv = 0;      /* donde quedo dibujada la flecha en el lienzo */
+static void draw_ptr(void) {
+    if (in_ptr.valid) { gfx_noclip(); ui_draw_cursor(); ptr_bx = in_ptr.x; ptr_by = in_ptr.y; ptr_bv = 1; }
+    else ptr_bv = 0;
+}
+static int ptr_pending = 0;
+static u64 ptr_last_full = 0;
+static int watch_frame(int input, int ptrmv) {
     const tv_pic_t *pic = curpic;
+    int pcur = 0;
     int wait = tp_waiting();
     { static int wait_was = 0; if (wait != wait_was) { wait_was = wait; input = 1; dlog("player: indicador de carga %s", wait ? "visible" : "oculto (primer cuadro nuevo)"); } }
     if (wait) pic = NULL;   /* abriendo / buscando: miniatura + indicador en vez de un cuadro viejo o negro */
@@ -1213,6 +1231,25 @@ static int watch_frame(int input) {
     u64 now = gettime();
     int lay = chat_layout();
     if (lay != fs_layout_was) { fs_layout_was = lay; fs_osd_was = -1; fs_chat_gen = -1; fs_last_pic = NULL; fs_last_osd = 0; input = 1; }
+    if ((ptrmv || ptr_pending) && !input) {
+        int vw0 = lay ? CHAT_X : SCR_W, vh0 = lay ? CHAT_X * 9 / 16 : SCR_H, y0 = lay ? 0 : OSD_TOP, y1 = lay ? vh0 : OSD_BOT;
+        int vis = pic && tp_has_video() && in_ptr.valid && ptr_bv && (lay || ticks_to_millisecs(now - osd_t) < 5000 || tp_paused());
+#define PTR_IN(x, y) ((x) - 2 >= 0 && (y) - 2 >= y0 && (x) + 24 <= vw0 && (y) + 34 <= y1)
+        if (vis && PTR_IN(in_ptr.x, in_ptr.y) && PTR_IN(ptr_bx, ptr_by) && (lay || fs_osd_was == 1)) { pcur = 1; ptr_pending = 0; }
+        else if (ticks_to_millisecs(now - ptr_last_full) >= 40) { input = 1; ptr_pending = 0; }
+        else { ptr_pending = 1; return 0; }
+    }
+    if (pcur) {
+        int ox = ptr_bx, oy = ptr_by;
+        gfx_noclip();
+        gfx_rect(ox - 2, oy - 2, 26, 36, 0x000000);
+        draw_ptr();
+        int nx = in_ptr.x < ox ? in_ptr.x : ox, ny = in_ptr.y < oy ? in_ptr.y : oy;
+        int mx = (in_ptr.x > ox ? in_ptr.x : ox) + 24, my = (in_ptr.y > oy ? in_ptr.y : oy) + 34;
+        gfx_ui_mark_rect(nx - 2, ny - 2, mx, my);
+        gfx_ui_commit_rows();
+    }
+    if (input) ptr_last_full = now;
     if (lay) {
         /* video arriba a la izquierda, datos debajo, chat a la derecha (estilo twitch.tv) */
         int vw = CHAT_X, vh = vw*9/16;
@@ -1237,7 +1274,7 @@ static int watch_frame(int input) {
             }
             draw_info_panel(vh);
             draw_chat_panel();
-            if (in_ptr.valid) { gfx_noclip(); ui_draw_cursor(); }   /* puntero del reproductor (el de siempre, violeta Twitch) */
+            draw_ptr();   /* puntero del reproductor (el de siempre, violeta Twitch) */
             gfx_ui_cache_rows(0, SCR_H);
             fs_chat_gen = g; fs_last_osd = now;
         }
@@ -1245,7 +1282,7 @@ static int watch_frame(int input) {
         anim_strain_update();   /* v1.3 */
         int anim = !ui_dirty && chat_anim_tick() > 0;
         int newpic = has && (pic != fs_last_pic || pic->pts != fs_last_pts);
-        if (!newpic && !ui_dirty && !anim) return 0;
+        if (!newpic && !ui_dirty && !anim && !pcur) return 0;
         if (has) { fs_last_pic = pic; fs_last_pts = pic->pts; }
         memset(rowsrc, 1, sizeof(rowsrc));
         gfx_composite(has ? pic : NULL, 0, 0, vw, vh, rowsrc);
@@ -1273,7 +1310,7 @@ static int watch_frame(int input) {
             else draw_wait_pill(SCR_W / 2, 240);
         }
         draw_osd();
-        if (in_ptr.valid) { gfx_noclip(); ui_draw_cursor(); }
+        draw_ptr();
         gfx_ui_cache_rows(0, SCR_H);
         gfx_composite(NULL, 0, 0, 0, 0, NULL);
         if (in_ptr.valid) gfx_overlay_canvas_rect(in_ptr.x - 1, in_ptr.y - 1, 22, 32);
@@ -1286,7 +1323,7 @@ static int watch_frame(int input) {
         draw_osd();
         if (osd && in_ptr.valid) {   /* tambien las filas del puntero si esta sobre el video del medio */
             gfx_rect(0, OSD_TOP, SCR_W, OSD_BOT - OSD_TOP, 0);   /* sin restos de la posicion anterior del puntero */
-            gfx_noclip(); ui_draw_cursor();
+            draw_ptr();
             if (in_ptr.y + 32 > OSD_TOP && in_ptr.y - 1 < OSD_BOT) gfx_ui_cache_rows(in_ptr.y - 1, in_ptr.y + 32);
         }
         gfx_ui_cache_rows(0, OSD_TOP);
@@ -1296,7 +1333,7 @@ static int watch_frame(int input) {
     if (osd != fs_osd_was) osd_dirty = 1;
     fs_osd_was = osd;
     int newpic = pic != fs_last_pic || pic->pts != fs_last_pts;
-    if (!newpic && !osd_dirty) return 0;
+    if (!newpic && !osd_dirty && !pcur) return 0;
     fs_last_pic = pic; fs_last_pts = pic->pts;
     memset(rowsrc, 0, sizeof(rowsrc));
     if (osd) { memset(rowsrc, 2, OSD_TOP); memset(rowsrc + OSD_BOT, 2, SCR_H - OSD_BOT); }   /* v1.2: 2 tambien en 4:3 (con 1 la barra quedaba en negro) */
@@ -1690,13 +1727,16 @@ static void demo_load(void) {
     fclose(f); dlog("guion: %d ordenes", ndg);
 }
 static int demo_ro = 0;
+static double demo_sweep_end = 0;
 static u32 demo_tick(void) {
     u32 b = 0; double now = ticks_to_millisecs(gettime() - t_start) / 1000.0;
+    if (now < demo_sweep_end) in_set_ptr(320 + (int)(250 * sin(now * 2.1)), 240 + (int)(170 * sin(now * 1.3)), 1);
     while (idg < ndg && dg[idg].t <= now) {
         const char *c = dg[idg].cmd, *a = dg[idg].a;
         dlog("guion %.1f: %s %s %d", now, c, a, dg[idg].y);
         if (!strcmp(c, "ptr")) in_set_ptr(dg[idg].x, dg[idg].y, 1);
         else if (!strcmp(c, "noptr")) in_set_ptr(0, 0, 0);
+        else if (!strcmp(c, "barrer")) demo_sweep_end = now + atof(a);   /* v1.6 (prueba): mueve el puntero sin parar sobre el video durante N s */
         else if (!strcmp(c, "press")) { demo_hold = WPAD_BUTTON_A; b |= WPAD_BUTTON_A; }
         else if (!strcmp(c, "release")) demo_hold = 0;
         else if (!strcmp(c, "btn")) b |= !strcmp(a, "A") ? WPAD_BUTTON_A : !strcmp(a, "B") ? WPAD_BUTTON_B : !strcmp(a, "UP") ? WPAD_BUTTON_UP :
@@ -1704,6 +1744,10 @@ static u32 demo_tick(void) {
             !strcmp(a, "1") ? WPAD_BUTTON_1 : !strcmp(a, "2") ? WPAD_BUTTON_2 : !strcmp(a, "PLUS") ? WPAD_BUTTON_PLUS : !strcmp(a, "MINUS") ? WPAD_BUTTON_MINUS : 0;
         else if (!strcmp(c, "canal")) { open_channel(NULL, a); if (screen == SCR_CHAN && chan.live > 0) start_watch(); }
         else if (!strcmp(c, "vod")) { int k = atoi(a); if (k >= 0 && k < nvods) start_vod(k); }
+        else if (!strcmp(c, "vodcanal")) { open_channel(NULL, a); if (screen == SCR_CHAN && nvods > dg[idg].y) start_vod(dg[idg].y); }   /* v1.6 (prueba): abre el canal y su VOD K sin mirar el directo */
+        else if (!strcmp(c, "emotes")) { extern int demo_emote_grid(const char *); demo_emote_grid(dg[idg].a); }   /* v1.6 (prueba): abre el selector de emotes del canal */
+        else if (!strcmp(c, "salir")) quit = 1;   /* v1.6 (prueba): sale como con HOME */
+        else if (!strcmp(c, "buscar")) tp_seek(atof(a));   /* v1.6 (prueba): salta a S segundos del VOD */
         /* prueba de guardado (NAND): "unavez" = solo en el primer arranque se cambian aspecto/idiomas/favorito */
         else if (!strcmp(c, "unavez")) { char b[8]; demo_ro = sh_cfg_read("prueba.txt", b, sizeof b); if (!demo_ro) sh_cfg_write("prueba.txt", "1"); }
         else if (demo_ro && (!strcmp(c, "aspecto") || !strcmp(c, "uilang") || !strcmp(c, "lang") || !strcmp(c, "fav"))) ;
@@ -1838,20 +1882,20 @@ int main(int argc, char **argv) {
             { static int lastdet=-1; if (d || watch_details!=lastdet) { dlog("DBG d=%08x plus_go=%d media=%d det=%d lay=%d vis=%d", (unsigned)d, plus_go, (watching_clip||watching_vod), watch_details, chat_layout(), osd_vis); dlog_flush(1); } lastdet=watch_details; }
 #endif
             if (watching_clip || watching_vod) {
-                if (plus_go) {
-                    ui_toast(watching_clip ? T("Los clips no tienen chat.") : T("Los VODs no tienen chat."));
+                if (plus_go && watching_clip) {
+                    ui_toast(T("Los clips no tienen chat."));
                     osd_t = gettime();
                 }
                 /* no cancelar el flanco aca: plus_go ya se consumio arriba; cancelar
                    cada cuadro vacia la ventana de 90 ms y el toast nunca aparece */
-                if (watch_details) watch_details = 0;
+                if (watch_details && watching_clip) watch_details = 0;
                 d &= ~(WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS | WPAD_BUTTON_1 | WPAD_BUTTON_2);
                 minus_go = 0;   /* el follow usa minus_go, no d; si no, - abre Seguir en un VOD */
             }
             /* La encuesta/QR solo si la columna del chat llevaba visible >=500 ms. */
             if (layout_grace && ticks_to_millisecs(gettime() - layout_grace) < 500)
                 d &= ~WPAD_BUTTON_A;
-            if (chat_layout() &&
+            if (chat_layout() && !watching_vod &&
                 (!layout_grace || ticks_to_millisecs(gettime() - layout_grace) >= 500) &&
                 poll_handle(&d, pinfo.slug)) {
                 thumbs_pause(1);
@@ -1862,22 +1906,28 @@ int main(int argc, char **argv) {
             /* Solo un + fresco (pendiente 90 ms, debounce, no junto con A) cambia la vista.
                En pantalla completa A solo alterna el OSD; poll_handle solo corre
                si chat_layout() (columna del chat realmente dibujada). */
-            if (!watching_clip && !watching_vod && plus_go) {
+            if (!watching_clip && plus_go) {
                 watch_details = !watch_details;
                 layout_grace = gettime();
                 /* One bounded read-only worker per playback. No SD writes,
                    joins, decoder or framebuffer reallocation on +. */
                 if (watch_details && !watch_chat_started) {
-                    watch_chat_started = 1; chat_start(pinfo.slug);
+                    watch_chat_started = 1;
+                    if (watching_vod) chat_replay_start(pvod.id); else chat_start(pinfo.slug);
                 }
                 /* v1.3: pausa/reanuda (no bloquea); antes poll_stop() podia trabar el + hasta 1,5 s */
-                if (watch_details) { if (poll_running()) poll_pause(0); else poll_start(pinfo.slug); }
-                else poll_pause(1);
+                if (!watching_vod) {
+                    if (watch_details) { if (poll_running()) poll_pause(0); else poll_start(pinfo.slug); }
+                    else poll_pause(1);
+                }
             }
             guard_where("watch: tp_picture");
             curpic = tp_picture();
+#ifdef HOME_DEMO
+            { static u64 pl = 0; if (!pl) pl = gettime(); if (ticks_to_millisecs(gettime() - pl) >= 5000) { char ps[600]; extern void tp_pstat(char *, int); pl = gettime(); tp_pstat(ps, sizeof ps); { char gl[200]; extern int guard_long(char *, int); guard_long(gl, sizeof gl); dlog("tirones: %s | tramos>40ms del bucle: %s", ps, gl); } } }
+#endif
             guard_where("watch: dibujo");
-            int wrote = watch_frame(d != 0 || wmoved || seek_drag || (in_ptr.held & WPAD_BUTTON_A));
+            int wrote = watch_frame(d != 0 || seek_drag || (in_ptr.held & WPAD_BUTTON_A), wmoved);
             guard_where("watch: acciones");
             if(watching_clip||watching_vod){watch_social_pressed=0;chat_write_pressed=0;}
             if(watch_social_pressed||(minus_go||(d&WPAD_BUTTON_2))){int sub=watch_social_pressed?watch_social_pressed==2:!!(d&WPAD_BUTTON_2);watch_social_pressed=0;chat_stop();social_screen(pinfo.slug,sub);if(watch_chat_started)chat_start(pinfo.slug);thumbs_pause(1);fs_layout_was=fs_osd_was=-1;fs_last_pic=NULL;osd_t=gettime();curpic=NULL;continue;}
@@ -1897,11 +1947,11 @@ int main(int argc, char **argv) {
                 else if (ca == CA_LIVE) { if (tp_paused() || tp_live_delay() >= 2) tp_go_live(); }
                 else if (ca == CA_SEEK) tp_seek(cv);
                 else if (ca == CA_CHAT || ca == CA_FULL) {
-                    if (watching_vod) ui_toast(watching_clip ? T("Los clips no tienen chat.") : T("Los VODs no tienen chat."));
+                    if (watching_clip) ui_toast(T("Los clips no tienen chat."));
                     else {
                         watch_details = !watch_details; layout_grace = gettime();
-                        if (watch_details && !watch_chat_started) { watch_chat_started = 1; chat_start(pinfo.slug); }
-                        if (watch_details) { if (poll_running()) poll_pause(0); else poll_start(pinfo.slug); } else poll_pause(1);
+                        if (watch_details && !watch_chat_started) { watch_chat_started = 1; if (watching_vod) chat_replay_start(pvod.id); else chat_start(pinfo.slug); }
+                        if (!watching_vod) { if (watch_details) { if (poll_running()) poll_pause(0); else poll_start(pinfo.slug); } else poll_pause(1); }
                     }
                 } else if (ca == CA_QUAL) {
                     if (watching_clip) ui_toast(T("Los clips tienen una sola calidad."));
@@ -2199,9 +2249,12 @@ int main(int argc, char **argv) {
     ui_logo(SCR_W / 2 - 24, 180, 48);
     gfx_text_c(&font_bold, SCR_W / 2, 250, T("Saliendo..."), C_DIM);
     gfx_present();
+    guard_exiting();            /* v1.6: si la salida no termina en 6 s, el vigilante sale por la fuerza */
     guard_kill_socks(LWP_THREAD_NULL);
-    poll_stop(); chat_stop(); tp_stop(); playing = 0;
-    thumbs_pause(1);
+    poll_stop(); chat_stop();
+    tp_shutdown(); playing = 0;     /* v1.6: parada acotada del video (el join sin limite podia colgar la salida) */
+    thumbs_shutdown();
+    ASND_End();
     dlog("salida"); dlog_flush(1);
     if (atlog) fclose(atlog);
     gfx_black_now();

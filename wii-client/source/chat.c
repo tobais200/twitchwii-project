@@ -17,6 +17,7 @@
 #include "tv.h"
 #include "guard.h"
 #include "dlog.h"
+#include "mem2.h"
 
 #define NMSG 24
 static tchat_t ring[NMSG];
@@ -136,7 +137,7 @@ static void *chat_thread(void *a) {
 /* el hilo principal nunca espera sin limite al hilo del chat (ver guard.c). A los 1,5 s se le
  * cortan los sockets; a los 4 s se lo abandona (zombi) y el chat nuevo arranca cuando termine. */
 static volatile int th_done = 1; static lwp_t th_zombie = LWP_THREAD_NULL;
-static int pending_start; static char pending_who[48];
+static int pending_start, pending_kind; static char pending_who[48];
 static void *(*th_body)(void *);
 static void *th_wrap(void *a) { th_body(a); th_done = 1; return NULL; }
 static int reap(void) { if (th_zombie == LWP_THREAD_NULL) return 1; if (!th_done) return 0; LWP_JoinThread(th_zombie, NULL); th_zombie = LWP_THREAD_NULL; dlog("chat: el hilo abandonado termino"); return 1; }
@@ -159,7 +160,7 @@ void chat_stop(void) {
 void chat_start(const char *who) {
     chat_stop();
     if (!mtx_ok) { LWP_MutexInit(&mtx, false); mtx_ok = 1; }
-    if (!reap()) { snprintf(pending_who, sizeof(pending_who), "%s", who); pending_start = 1; snprintf(status, sizeof(status), T("Chat: cerrando la conexión anterior...")); connected=0; return; }
+    if (!reap()) { snprintf(pending_who, sizeof(pending_who), "%s", who); pending_start = 1; pending_kind = 0; snprintf(status, sizeof(status), T("Chat: cerrando la conexión anterior...")); connected=0; return; }
     LWP_MutexLock(mtx); head = count = 0; gen++; LWP_MutexUnlock(mtx);
     snprintf(login, sizeof(login), "%s", who);
     authenticated=auth_irc_snapshot(authpass,sizeof(authpass),authnick,sizeof(authnick));
@@ -169,13 +170,145 @@ void chat_start(const char *who) {
     if (LWP_CreateThread(&th, th_wrap, NULL, NULL, 160 * 1024, 44) < 0) { th = LWP_THREAD_NULL; run = 0; th_done = 1; }
 }
 
+
+/* ================================================================== v1.6: repeticion del chat de un VOD
+ * Los comentarios originales del directo se piden por GraphQL (VideoCommentsByOffsetOrCursor: video.comments con
+ * contentOffsetSeconds la primera vez y con cursor despues) con el client-id de la app de TV (acepta cursor). Un hilo
+ * baja ventanas de ~13 s por delante de la reproduccion (hasta ~30 s) a una cola en MEM2 (RB_N mensajes) y vuelca al
+ * anillo del chat los que ya "pasaron" segun tp_position(): sigue pausas (la posicion no avanza) y saltos (si la
+ * posicion va para atras o salta mas alla de lo bajado, se vacia el chat y se vuelve a pedir desde ~12 s antes). */
+typedef struct { double off; tchat_t m; } rmsg_t;
+#define RB_N 256
+static rmsg_t *rb = NULL;
+static int rb_h = 0, rb_n = 0;
+static void push_t(const tchat_t *src) {
+    LWP_MutexLock(mtx);
+    tchat_t *m = &ring[(head + count) % NMSG];
+    if (count == NMSG) { head = (head + 1) % NMSG; m = &ring[(head + count - 1) % NMSG]; }
+    else count++;
+    *m = *src;
+    gen++;
+    LWP_MutexUnlock(mtx);
+}
+static void rp_clear(void) { LWP_MutexLock(mtx); head = count = 0; gen++; LWP_MutexUnlock(mtx); }
+static void rp_status(int ok, const char *s) { connected = ok; snprintf(status, sizeof(status), "%s", s); }
+static const char *rp_hdr[] = { "Client-Id: ue6666qo983tsx6so1t0vnawi233wa", "Content-Type: text/plain;charset=UTF-8", NULL };
+#define RP_FIELDS "edges{cursor node{contentOffsetSeconds commenter{displayName login} message{userColor fragments{text emote{emoteID}}}}} pageInfo{hasNextPage}"
+/* devuelve: >=0 cantidad de mensajes agregados, -1 error de red/HTTP, -2 sin datos (video o comentarios inexistentes) */
+static int rp_fetch(const char *vod, int off, const char *cursor, int *hasnext, char *lastcur, int cursz, double *lastoff) {
+    static char body[900];
+    sh_resp_t r; int added = 0, nedges = 0;
+    if (cursor[0]) snprintf(body, sizeof body, "{\"query\":\"query($v:ID!,$c:Cursor){video(id:$v){comments(after:$c){" RP_FIELDS "}}}\",\"variables\":{\"v\":\"%s\",\"c\":\"%s\"}}", vod, cursor);
+    else snprintf(body, sizeof body, "{\"query\":\"query($v:ID!,$o:Int){video(id:$v){comments(contentOffsetSeconds:$o){" RP_FIELDS "}}}\",\"variables\":{\"v\":\"%s\",\"o\":%d}}", vod, off);
+    *hasnext = 0;
+    sh_request("POST", "https://gql.twitch.tv/gql", rp_hdr, body, NULL, &r);
+    if (!(r.res == 0 && r.code == 200 && r.data)) { sh_resp_free(&r); return -1; }
+    const char *d = jget(jws(r.data), "data"), *v = d ? jget(d, "video") : NULL, *c = (v && !jis_null(v)) ? jget(v, "comments") : NULL;
+    if (!c || jis_null(c)) { sh_resp_free(&r); return -2; }
+    const char *pi = jget(c, "pageInfo"), *hn = pi ? jget(pi, "hasNextPage") : NULL;
+    *hasnext = hn && *jws(hn) == 't';
+    const char *arr = jget(c, "edges"), *e;
+    for (e = arr ? jarr_first(arr) : NULL; e; e = jarr_next(e)) {
+        const char *node = jget(e, "node"), *x;
+        if (!node || jis_null(node)) continue;
+        nedges++;
+        if ((x = jget(e, "cursor")) && !jis_null(x)) jstr(x, lastcur, cursz);
+        double off = (x = jget(node, "contentOffsetSeconds")) ? (double)jnum(x) : 0;
+        *lastoff = off;
+        if (rb_n >= RB_N) continue;
+        rmsg_t *q = &rb[(rb_h + rb_n) % RB_N];
+        memset(&q->m, 0, sizeof q->m);
+        q->off = off;
+        const char *cm = jget(node, "commenter"), *ms = jget(node, "message");
+        if (cm && !jis_null(cm)) { if ((x = jget(cm, "displayName")) && !jis_null(x)) jstr(x, q->m.name, sizeof q->m.name); if (!q->m.name[0] && (x = jget(cm, "login")) && !jis_null(x)) jstr(x, q->m.name, sizeof q->m.name); }
+        if (!q->m.name[0]) snprintf(q->m.name, sizeof q->m.name, "?");
+        char col[12] = "";
+        if (ms && !jis_null(ms)) {
+            if ((x = jget(ms, "userColor")) && !jis_null(x)) jstr(x, col, sizeof col);
+            const char *fr = jget(ms, "fragments"), *f; int tl = 0;
+            for (f = fr ? jarr_first(fr) : NULL; f; f = jarr_next(f)) {
+                char ft[220] = ""; const char *t = jget(f, "text"), *em = jget(f, "emote");
+                if (t && !jis_null(t)) jstr(t, ft, sizeof ft);
+                int fl = strlen(ft);
+                if (tl + fl >= (int)sizeof q->m.text) { fl = sizeof q->m.text - 1 - tl; while (fl > 0 && (ft[fl] & 0xC0) == 0x80) fl--; ft[fl] = 0; }
+                if (em && !jis_null(em) && q->m.ne < 8 && fl > 0 && fl < 64 && !strchr(ft, ' ')) {
+                    char id[48] = ""; const char *ei = jget(em, "emoteID");
+                    if (ei && !jis_null(ei)) jstr(ei, id, sizeof id);
+                    int ok = id[0] != 0; for (const char *z = id; ok && *z; z++) if (!((*z >= '0' && *z <= '9') || (*z >= 'a' && *z <= 'z') || (*z >= 'A' && *z <= 'Z') || *z == '_')) ok = 0;
+                    if (ok) { q->m.eat[q->m.ne] = tl; q->m.elen[q->m.ne] = fl; snprintf(q->m.eid[q->m.ne], 48, "%s", id); q->m.ne++; }
+                }
+                memcpy(q->m.text + tl, ft, fl); tl += fl; q->m.text[tl] = 0;
+                if (tl >= (int)sizeof q->m.text - 1) break;
+            }
+        }
+        q->m.color = parse_color(col); if (!q->m.color) q->m.color = 0x9146FF;
+        q->m.sys = 0;
+        if (q->m.text[0]) { rb_n++; added++; }
+    }
+    sh_resp_free(&r);
+    if (!nedges) *hasnext = 0;
+    return added;
+}
+static char rp_vod[24];
+static void *replay_thread(void *a) {
+    (void)a;
+    char cursor[300] = "", lastcur[300] = "";
+    int more = 1, reset = 1, got_any = 0, start = 0, empty = 0;
+    double fetched_to = 0, disp = 0, lastoff = 0;
+    u64 retry_t = 0;
+    rp_status(0, T("Cargando el chat del video..."));
+    while (run) {
+        double pos = tp_position(); if (pos < 0) pos = 0;
+        if (!reset && !empty && (pos < disp - 1.5 || (more && pos > (fetched_to > disp ? fetched_to : disp) + 25))) { reset = 1; dlog("chat replay: salto a %.0f s (antes %.0f, bajado hasta %.0f)", pos, disp, fetched_to); }
+        if (reset) {
+            rp_clear(); rb_h = rb_n = 0; cursor[0] = 0; more = 1; empty = 0;
+            start = (int)pos - 12; if (start < 0) start = 0;
+            fetched_to = start; reset = 0; retry_t = 0;
+            if (!got_any) rp_status(0, T("Cargando el chat del video..."));
+        }
+        if (!empty && more && rb_n < RB_N - 120 && fetched_to < pos + 30 && (!retry_t || ticks_to_millisecs(gettime() - retry_t) >= 3000)) {
+            int hn = 0; lastcur[0] = 0;
+            int r = rp_fetch(rp_vod, start, cursor, &hn, lastcur, sizeof lastcur, &lastoff);
+            if (!run) break;
+            if (r == -1) { retry_t = gettime(); if (!got_any) rp_status(0, T("No se pudo cargar el chat del video.")); }
+            else if (r == -2) { empty = 1; more = 0; rp_status(0, T("Este video no tiene chat disponible.")); dlog("chat replay: sin datos (video %s)", rp_vod); }
+            else {
+                retry_t = 0;
+                if (r > 0) { got_any = 1; rp_status(1, ""); fetched_to = lastoff; }
+                else if (!hn && !got_any && !cursor[0]) { empty = 1; more = 0; rp_status(0, T("Este video no tiene chat disponible.")); dlog("chat replay: el video %s no tiene comentarios", rp_vod); }
+                more = hn && lastcur[0];
+                if (more) snprintf(cursor, sizeof cursor, "%s", lastcur);
+                dlog("chat replay: +%d mensajes hasta %.0f s (cola %d, posicion %.0f, mas=%d)", r, fetched_to, rb_n, pos, more);
+            }
+        }
+        while (rb_n && rb[rb_h].off <= pos) { push_t(&rb[rb_h].m); rb_h = (rb_h + 1) % RB_N; rb_n--; }
+        disp = pos;
+        for (int i = 0; i < 2 && run; i++) usleep(100 * 1000);
+    }
+    return NULL;
+}
+void chat_replay_start(const char *vod) {
+    chat_stop();
+    if (!mtx_ok) { LWP_MutexInit(&mtx, false); mtx_ok = 1; }
+    if (!reap()) { snprintf(pending_who, sizeof(pending_who), "%s", vod); pending_start = 1; pending_kind = 1; rp_status(0, T("Cargando el chat del video...")); return; }
+    if (!rb) rb = twitchwii_mem2_alloc(RB_N * sizeof(rmsg_t), 32);
+    if (!rb) { rp_status(0, T("No se pudo cargar el chat del video.")); return; }
+    LWP_MutexLock(mtx); head = count = 0; gen++; LWP_MutexUnlock(mtx);
+    snprintf(rp_vod, sizeof rp_vod, "%s", vod);
+    rp_status(0, T("Cargando el chat del video..."));
+    rb_h = rb_n = 0; pending_kind = 0;
+    run = 1; th_body = replay_thread; th_done = 0;
+    if (LWP_CreateThread(&th, th_wrap, NULL, NULL, 160 * 1024, 44) < 0) { th = LWP_THREAD_NULL; run = 0; th_done = 1; }
+    else dlog("chat replay: video %s", rp_vod);
+}
+
 int chat_gen(void) { return gen; }
 const char *chat_status(void) { return status; }
 int chat_connected(void) { return connected; }
 
 int chat_get(tchat_t *out, int max) {
     int i, n;
-    if (pending_start && th_done && th == LWP_THREAD_NULL) { char w[48]; snprintf(w, sizeof w, "%s", pending_who); pending_start = 0; chat_start(w); }
+    if (pending_start && th_done && th == LWP_THREAD_NULL) { char w[48]; snprintf(w, sizeof w, "%s", pending_who); pending_start = 0; if (pending_kind) chat_replay_start(w); else chat_start(w); }
     if (!mtx_ok) return 0;
     LWP_MutexLock(mtx);
     n = count < max ? count : max;

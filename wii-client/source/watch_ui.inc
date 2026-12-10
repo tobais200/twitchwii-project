@@ -20,9 +20,9 @@ static void draw_chat_panel(void) {
     chat_anim_begin();   /* la lista de emotes animados se arma de nuevo */
     gfx_rect(CHAT_X, 0, CHAT_W, SCR_H, 0x18181B);
     gfx_rect(CHAT_X, 0, 1, SCR_H, 0x000000);
-    text_bold(&font_bold, CHAT_X + 14, 10, T("Chat del stream"), 0xFFFFFF);
+    text_bold(&font_bold, CHAT_X + 14, 10, watching_vod ? T("Repetici\xc3\xb3n del chat") : T("Chat del stream"), 0xFFFFFF);
     gfx_rect(CHAT_X + 10, 36, CHAT_W - 20, 1, 0x2C2C31);
-    int top = draw_poll_overlay();   /* encuesta activa: tapa solo la parte de arriba del chat */
+    int top = watching_vod ? 40 : draw_poll_overlay();   /* encuesta activa: tapa solo la parte de arriba del chat */
     { int real = 0; for (i = 0; i < n; i++) if (!msgs[i].sys) real++;
       if (!real || !chat_connected()) {
         const char *st = chat_status()[0] ? chat_status() : T("Esperando mensajes...");
@@ -35,7 +35,7 @@ static void draw_chat_panel(void) {
         top += sh + 2;
       }
     }
-    int y = SCR_H - 84;
+    int y = watching_vod ? SCR_H - 12 : SCR_H - 84;   /* VOD: sin Seguir/Suscribirse ni campo para escribir */
     for (i = n - 1; i >= 0 && y > top; i--) {
         char buf[260];
         int nl_name = strlen(msgs[i].name);
@@ -60,6 +60,7 @@ static void draw_chat_panel(void) {
         free(ln);
     }
     /* pie: Seguir / Suscribirse (QR en el celu) y el campo para escribir (1) */
+    if (watching_vod) return;
     social_btns(CHAT_X + 10, SCR_H - 76, CHAT_W - 20, 28, 0);
     {
         int fx = CHAT_X + 10, fy = SCR_H - 42, fw = CHAT_W - 20, fh = 32, hov = ui_hover(fx, fy, fw, fh);
@@ -171,7 +172,7 @@ static void draw_ctrl_bar(int x, int y, int w, int h, int fullscreen) {
     if (ui_click(qx, cy - 11, qw, 22)) ctrl_act = CA_QUAL;
     ctl_box(qx - 22, cy + 1, 26, h - 8, CA_FULL);
     fs_icon(qx - 22, cy + 1, 14, fullscreen ? C_ACCENT_HI : 0xFFFFFF);
-    if (!watching_vod) {
+    if (!watching_clip) {
         ctl_box(qx - 52, cy + 1, 28, h - 8, CA_CHAT);
         gfx_icon(IC_CHAT, qx - 52, cy + 1, 16, fullscreen ? 0xFFFFFF : C_ACCENT_HI);
     }
@@ -195,10 +196,13 @@ static void draw_info_panel(int vh) {
     int hy, hrows = 1;
     {
         /* interfaz nueva: + Arriba pausa y Abajo vuelve al vivo (8 atajos: si no entran, 2 filas de 4) */
-        static const int g[] = { HG_B, HG_LR, HG_UP, HG_DOWN, HG_PLUS, HG_1, HG_MINUS, HG_2 };
+        static const int g0[] = { HG_B, HG_LR, HG_UP, HG_DOWN, HG_PLUS, HG_1, HG_MINUS, HG_2 };
+        static const int gv[] = { HG_B, HG_LR, HG_UP, HG_1, HG_2, HG_PLUS };
+        const int *g = watching_vod ? gv : g0;
         const char *lf[] = { T("Volver"), T("Volumen"), tp_paused() ? T("Reanudar") : T("Pausa"), T("Ir al vivo"), T("Pantalla completa"), T("Escribir"), T("Seguir"), T("Suscribirse") };
         const char *ls[] = { T("Volver"), T("Volumen"), tp_paused() ? T("Reanudar") : T("Pausa"), T("Vivo"), T("Completa"), T("Escribir"), T("Seguir"), T("Suscribirse") };
-        const char *const *l = lf; int gap = 18, need = 0, i, hw = CHAT_X - 24, NH = 8;
+        if (watching_vod) { lf[3] = ls[3] = T("-10 s"); lf[4] = ls[4] = T("+10 s"); lf[5] = T("Pantalla completa"); ls[5] = T("Completa"); }
+        const char *const *l = lf; int gap = 18, need = 0, i, hw = CHAT_X - 24, NH = watching_vod ? 6 : 8;
         for (i = 0; i < NH; i++) need += hint_item_w(g[i], lf[i]) + gap;
         if (need - gap > hw) { gap = 12; need = 0; for (i = 0; i < NH; i++) need += hint_item_w(g[i], lf[i]) + gap; }
         if (need - gap > hw) { l = ls; need = 0; for (i = 0; i < NH; i++) need += hint_item_w(g[i], ls[i]) + gap; }
@@ -288,10 +292,10 @@ static void draw_osd(void) {
             while (n < 8 && used + hint_item_w(g[n], l[n]) <= avail) { used += hint_item_w(g[n], l[n]) + 18; n++; }
             hint_row(MX, hy, avail, g, l, n, 26);
         } else {
-            static const int g[] = { HG_B, HG_LR, HG_UP, HG_1, HG_2, HG_A };
-            const char *l[] = { T("Volver"), T("Volumen"), tp_paused() ? T("Reanudar") : T("Pausa"), T("-10 s"), T("+10 s"), T("Mostrar/ocultar") };
-            int n = 0, used = 0, avail = SCR_W - 2 * MX;
-            while (n < 6 && used + hint_item_w(g[n], l[n]) <= avail) { used += hint_item_w(g[n], l[n]) + 18; n++; }
+            static const int g[] = { HG_B, HG_LR, HG_UP, HG_1, HG_2, HG_A, HG_PLUS };
+            const char *l[] = { T("Volver"), T("Volumen"), tp_paused() ? T("Reanudar") : T("Pausa"), T("-10 s"), T("+10 s"), T("Mostrar/ocultar"), T("Chat") };
+            int n = 0, used = 0, avail = SCR_W - 2 * MX, nmax = watching_clip ? 6 : 7;
+            while (n < nmax && used + hint_item_w(g[n], l[n]) <= avail) { used += hint_item_w(g[n], l[n]) + 18; n++; }
             hint_row(MX, hy, avail, g, l, n, 26);
         }
     }

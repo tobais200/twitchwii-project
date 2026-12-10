@@ -98,6 +98,10 @@ static int kb_emote(char*out,int cap){
  int k=emote_grid(title,sorted,n,groups,3,&sel);if(k<0)return 0;
  snprintf(out,cap,"%s",sorted[k].name);
  return 1;}
+#ifdef HOME_DEMO
+extern int demo_emote_auto;
+int demo_emote_grid(const char *chan){char out[64];kb_chan_tw=chan;demo_emote_auto=1;return kb_emote(out,sizeof out);}   /* solo pruebas: abre el selector de emotes */
+#endif
 /* vista previa: las palabras que son emotes conocidos se dibujan como imagen */
 static int kb_preview(const char*buf,int x,int y,int w){
  static tchat_t m;memset(&m,0,sizeof(m));const char*s=buf;size_t L=strlen(buf);if(L>190){s=buf+L-190;const char*q=strchr(s,' ');if(q)s=q+1;}

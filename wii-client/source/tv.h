@@ -18,7 +18,7 @@
 
 #include "clock_sync.h"
 
-#define TV_VERSION "1.5"
+#define TV_VERSION "1.6"
 #define TV_UA          "Mozilla/5.0 (Nintendo Wii; U; ; 3642; es) AppleWebKit/535.19 (KHTML, like Gecko) TwitchWii/" TV_VERSION
 #define TV_CFG_DIR     "sd:/apps/TwitchWii/"
 #define TV_APP_NAME    "TwitchWii"
@@ -249,6 +249,7 @@ int emote_url(const char *id, char *out, int cap);
 void chat_test_inject(void);            /* chat.c */
 int chat_rich(const void *font, int x, int y, int maxw, const tchat_t *m, u32 namecol, u32 textcol, int draw);
 void chat_start(const char *login);
+void chat_replay_start(const char *vod_id);   /* v1.6: chat original de un VOD, sincronizado con tp_position() */
 void chat_stop(void);
 int chat_auth_rejected(void);
 int  chat_gen(void);                         /* cambia cuando llega algo */
@@ -280,6 +281,8 @@ extern int (*sui_kb_emote_hook)(char *out, int cap);
 extern int (*sui_kb_preview)(const char *buf, int x, int y, int w);
 void thumbs_init(void);
 void thumbs_pause(int p);                 /* 1 = no bajar nada (video a pantalla completa) */
+void emote_prefetch(const char *url);   /* v1.6: precarga con menor prioridad */
+void thumbs_emote_burst(int on);        /* v1.6: selector abierto: hilos de descarga por encima del video */
 const kimg_t *emote_get(const char *url);  /* cola de emotes del chat */
 const kimg_t *thumb_get(const char *path); /* NULL si todavia no esta; la pide */
 void thumbs_flush(void);                  /* cambia el servidor: vaciar */
@@ -327,6 +330,8 @@ void   tp_pause(int on);
 double tp_live_delay(void);   /* segundos detras del vivo (por pausas) */
 void   tp_go_live(void);
 double tp_duration(void);     /* VOD/clip: duracion total (0 si no se sabe) */
+void   tp_shutdown(void);      /* v1.6: parada acotada para salir de la app (sin join) */
+void   thumbs_shutdown(void);  /* v1.6: aborta las descargas en curso y espera un tiempo acotado */
 double tp_position(void);     /* VOD/clip: posicion actual */
 void   tp_seek(double t);
 void   tp_set_quality(int q); /* 0 automatica, 1 liviana (160p), 2 solo audio */

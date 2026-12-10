@@ -35,6 +35,7 @@ static lwp_t g_main = LWP_THREAD_NULL, g_th = LWP_THREAD_NULL, g_fl = LWP_THREAD
 static volatile u32 g_hb = 0;
 static volatile const char *g_where = "inicio";
 static volatile int g_power = 0, g_reset = 0, g_flush_req = 0;
+static volatile u64 g_exit_t = 0;   /* v1.6: cuando empezo la salida normal (0 = no esta saliendo) */
 static volatile int g_test_hang = 0;
 static volatile u32 g_stalls = 0, g_kills = 0;
 
@@ -101,7 +102,23 @@ void guard_beat(void) {
 #endif
     g_hb++;
 }
+#ifdef HOME_DEMO
+/* solo pruebas en Dolphin: tramos del bucle principal que duran > 40 ms (nombre y ms), para el log de tirones */
+static struct { const char *w; int ms; } gl_long[6]; static int gl_n = 0; static u64 gl_t = 0;
+int guard_long(char *o, int sz) {
+    int i, l = 0; o[0] = 0;
+    for (i = 0; i < gl_n && l < sz - 40; i++) l += snprintf(o + l, sz - l, "%s%s %d ms", i ? ", " : "", gl_long[i].w, gl_long[i].ms);
+    i = gl_n; gl_n = 0; return i;
+}
+void guard_where(const char *w) {
+    if (LWP_GetSelf() != g_main) return;
+    u64 now = gettime();
+    if (gl_t && g_where) { int ms = (int)ticks_to_millisecs(now - gl_t); if (ms > 40 && gl_n < 6) { gl_long[gl_n].w = (const char *)g_where; gl_long[gl_n].ms = ms; gl_n++; } }
+    gl_t = now; g_where = w;
+}
+#else
 void guard_where(const char *w) { if (LWP_GetSelf() == g_main) g_where = w; }
+#endif
 const char *guard_get_where(void) { return (const char *)g_where; }
 void guard_test_hang(int on) { g_test_hang = on; }
 u32 guard_stall_count(void) { return g_stalls; }
@@ -145,6 +162,8 @@ static void *guard_thread(void *a) {
             SYS_ResetSystem(SYS_POWEROFF, 0, 0);
         }
         if (g_reset) emergency("RESET");
+        /* v1.6: salida normal que no termina (hilo de red/video/miniaturas trabado, candado de libc, etc.): a los 6 s se sale igual */
+        if (g_exit_t && ticks_to_millisecs(gettime() - g_exit_t) > 6000) emergency("salida lenta");
         u32 hb = g_hb; u64 now = gettime();
         if (hb != last) {
             if (stage) {
@@ -195,6 +214,7 @@ static void *guard_thread(void *a) {
     return NULL;
 }
 
+void guard_exiting(void) { g_exit_t = gettime(); if (!g_exit_t) g_exit_t = 1; }
 void guard_init(void) {
     g_main = LWP_GetSelf();
     gs_init();

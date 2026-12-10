@@ -31,6 +31,7 @@
 #include <curl/curl.h>
 #include "tv.h"
 #include "guard.h"
+#include "dlog.h"
 #include "image_decode.h"
 #include "clock_sync.h"
 #ifndef BENCH_WAIT
@@ -71,7 +72,7 @@ typedef struct { CURL *c; unsigned char *buf; int cap, n, lim; volatile int acti
 static slot_t slots[NSLOT];
 static worker_t workers[NWORK];
 static mutex_t mtx;
-static volatile int paused = 0, gen = 0;
+static volatile int paused = 0, gen = 0, burst = 0;
 static u32 tick = 0, seqn = 0;
 static char cache_dir[112];
 static int cache_state = 0;   /* 0 sin probar, 1 ok, -1 sin dispositivo */
@@ -186,7 +187,39 @@ static int disk_load(const char *url, worker_t *w) {
     LWP_MutexUnlock(dmtx);
     return ok;
 }
+static void disk_save_now(const char *url, const unsigned char *data, int n, const kimg_t *im);
+/* v1.6: la escritura en la SD (fopen/fwrite/fclose, 20-100 ms en la Wii real) la hacia el propio hilo de descarga con el
+   candado del disco tomado, asi que tambien frenaba a los otros hilos que querian leer su emote del cache. Ahora las
+   imagenes chicas (emotes) se copian a una cola y las guarda un hilo aparte de baja prioridad. */
+#define SQ_N 96
+typedef struct { char url[300]; unsigned char *data; int n, w, h; } sq_t;
+static sq_t sq[SQ_N]; static int sq_h, sq_c; static mutex_t sqm; static lwp_t sq_th = LWP_THREAD_NULL; static int sq_up;
+static void *saver(void *a) {
+    (void)a;
+    while (1) {
+        sq_t it; int have = 0;
+        LWP_MutexLock(sqm);
+        if (sq_c) { it = sq[sq_h]; sq_h = (sq_h + 1) % SQ_N; sq_c--; have = 1; }
+        LWP_MutexUnlock(sqm);
+        if (!have) { usleep(80000); continue; }
+        kimg_t im = { it.w, it.h, NULL };
+        disk_save_now(it.url, it.data, it.n, &im);
+        free(it.data);
+    }
+    return NULL;
+}
 static void disk_save(const char *url, const unsigned char *data, int n, const kimg_t *im) {
+    if (n > 24 * 1024 || 8 + im->w * im->h * 3 < n || strlen(url) >= sizeof(sq[0].url) || !cache_ready()) { disk_save_now(url, data, n, im); return; }
+    if (!sq_up) { LWP_MutexInit(&sqm, false); if (LWP_CreateThread(&sq_th, saver, NULL, NULL, 24 * 1024, 20) == 0) sq_up = 1; else { disk_save_now(url, data, n, im); return; } }
+    unsigned char *cp = malloc(n);
+    if (!cp) return;
+    memcpy(cp, data, n);
+    LWP_MutexLock(sqm);
+    if (sq_c < SQ_N) { sq_t *q = &sq[(sq_h + sq_c) % SQ_N]; snprintf(q->url, sizeof q->url, "%s", url); q->data = cp; q->n = n; q->w = im->w; q->h = im->h; sq_c++; cp = NULL; }
+    LWP_MutexUnlock(sqm);
+    free(cp);
+}
+static void disk_save_now(const char *url, const unsigned char *data, int n, const kimg_t *im) {
     char fn[140]; unsigned char h[14];
     if (!cache_ready()) return;
     int ul = strlen(url), raw = 8 + im->w * im->h * 3, use_raw = raw < n;
@@ -522,7 +555,7 @@ static void *thread(void *a) {
         else { free(im.px); slots[pick].state = S_FAIL; slots[pick].failures++; slots[pick].retry = gettime() + millisecs_to_ticks(emote ? (slots[pick].failures < 3 ? 4000 : 600000) : slots[pick].failures < 3 ? 5000 : 60000); }
         w->active = 0;
         LWP_MutexUnlock(mtx);
-        usleep(emote ? 20000 : 2000);   /* emotes: dejar respirar al video/chat */
+        usleep(emote ? (burst ? 1000 : 20000) : 2000);   /* emotes: dejar respirar al video/chat (con el selector abierto, a todo vapor) */
     }
     return NULL;
 }
@@ -569,6 +602,27 @@ void thumbs_pause(int p) {
         if (ms > 3000) break;
         ui_busy_tick(); usleep(10000);
     }
+}
+/* v1.6: mientras el selector de emotes esta abierto los hilos de descarga suben por encima del video (52): a prioridad 30
+   se quedaban sin CPU cuando el decodificador iba justo y una pagina de emotes tardaba minutos. Se restaura al cerrar. */
+
+void thumbs_emote_burst(int on) {
+    if (on == burst) return;
+    burst = on;
+    for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL) LWP_SetThreadPriority(workers[i].th, on ? 58 : 30);
+}
+/* v1.6: salida de la app. gen++ aborta por el callback de progreso toda descarga en curso (tambien emotes), los hilos
+   quedan sin trabajo, y se espera como mucho 1,5 s a que suelten sus sockets (a los 0,8 s se los corta). Sin join. */
+void thumbs_shutdown(void) {
+    LWP_MutexLock(mtx); paused = 1; gen++; burst = 0; LWP_MutexUnlock(mtx);
+    u64 t0 = gettime(); int killed = 0;
+    while (any_active(0)) {
+        u32 ms = ticks_to_millisecs(gettime() - t0);
+        if (ms > 800 && !killed) { killed = 1; for (int i = 0; i < NWORK; i++) if (workers[i].active && workers[i].th != LWP_THREAD_NULL) guard_kill_socks(workers[i].th); }
+        if (ms > 1500) break;
+        usleep(10000);
+    }
+    dlog("miniaturas: apagado (%s)", any_active(0) ? "con descargas todavia activas" : "ok");
 }
 void thumbs_frame(void) { tick++; }   /* una vez por cuadro dibujado */
 unsigned thumbs_ready_gen(void) { return ready_gen; }   /* interfaz nueva: sube con cada imagen lista (teclado de Buscar redibuja el fondo) */
@@ -664,6 +718,12 @@ const kimg_t *thumb_get(const char *path) { return bench_on ? NULL : get_impl(pa
 const kimg_t *thumb_get(const char *path) { return get_impl(path, 0); }
 #endif
 const kimg_t *emote_get(const char *url) { return get_impl(url, 2); }
+/* precarga (pagina siguiente del selector): entra a la cola con menos prioridad que lo visible (que se toca en cada cuadro) */
+void emote_prefetch(const char *url) {
+    u32 save = tick; tick = tick > 40 ? tick - 40 : 0;
+    get_impl(url, 2);
+    tick = save;
+}
 const kimg_t *emote_get_anim(const char *url, const kanim_t **anim) { return get_impl2(url, 1, anim); }
 
 void chat_anim_reset(void);
