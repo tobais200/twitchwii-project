@@ -527,7 +527,14 @@ static int fetch_t(const char *url, mem_t *m, size_t max, long tmo) { return fet
    (curl=28 tras 12 s en sae12.playlist.ttvnw.net) congelaba el video 12 s porque el colchon es de ~4-6 s. Ahora 3 s y se
    reintenta enseguida (curl cierra la conexion colgada, el reintento abre otra); el video sigue con lo que hay en el buffer. */
 #define LIST_TMO_LIVE_MS 3000L
-#define fetch_list(u, m) fetch_x(u, m, 2 * 1024 * 1024, vod_mode ? 12000L : LIST_TMO_LIVE_MS, 2)
+/* r19 (2): con poco colchon (justo despues de un anuncio: ~2 s de audio) 3 s todavia dejaba un tiron de ~2,5 s (r19-Lh, primer
+   pedido colgado). Con menos de ~3 s de audio o video en cola el tope baja a 1,5 s (la lista responde normalmente en 50-400 ms). */
+#define LIST_TMO_LOW_MS 1500L
+static long list_tmo_live(void) {
+    if ((has_audio && full_blocks() < 70) || (has_video && vq_count() < 90)) return LIST_TMO_LOW_MS;
+    return LIST_TMO_LIVE_MS;
+}
+#define fetch_list(u, m) fetch_x(u, m, 2 * 1024 * 1024, vod_mode ? 12000L : list_tmo_live(), 2)
 #define LST_DONE(m) do { (m).d = NULL; } while (0)   /* el buffer de la lista es fijo (lst_buf): no se libera */
 static void net_sleep_ms(int ms) { int k; for (k = 0; k < ms / 25 && !abort_req; k++) usleep(25000); }   /* r19: espera que se corta al salir */
 
@@ -774,6 +781,11 @@ static void *net_thread_body(void *arg) {
             static double hat[8]; static int nh = -1, hi = 0; static u64 h0 = 0;
             if (nh < 0) { char b[80] = ""; nh = 0; if (sh_cfg_read("prueba-colgar.txt", b, sizeof b)) { char *q = b; while (nh < 8 && *q) { double v = strtod(q, &q); if (v <= 0) break; hat[nh++] = v; } } }
             if (!h0) h0 = gettime();
+            /* "prueba-colgarbajo.txt" = N: los primeros N pedidos de la lista con poco colchon (audio < 70 blq), desde los 60 s */
+            static int nb = -1, bi = 0;
+            if (nb < 0) { char b[16] = ""; nb = 0; if (sh_cfg_read("prueba-colgarbajo.txt", b, sizeof b)) nb = atoi(b); }
+            if (!vod_mode && bi < nb && ticks_to_millisecs(gettime() - h0) > 60000 && has_audio && full_blocks() < 70 && vq_count() < 90) { bi++; lurl = "http://127.0.0.1:18080/colgado.m3u8"; dlog("prueba: lista colgada con poco colchon #%d | audio %d blq vq %d sq %d", bi, full_blocks(), vq_count(), sq_count); }
+            else
             if (!vod_mode && hi < nh && ticks_to_millisecs(gettime() - h0) / 1000.0 >= hat[hi]) { hi++; lurl = "http://127.0.0.1:18080/colgado.m3u8"; dlog("prueba: lista colgada #%d (t %.1f s) | audio %d blq vq %d sq %d", hi, ticks_to_millisecs(gettime() - h0) / 1000.0, full_blocks(), vq_count(), sq_count); }
         }
 #endif
@@ -1449,7 +1461,7 @@ static void wd_tick(void) {
         u64 dl = xfer_deadline;
         if (dl && now > dl && ticks_to_millisecs(now - dl) > 250 && th_net != LWP_THREAD_NULL && !net_done) {
             int n = guard_kill_socks(th_net);
-            dlog("VIGILANTE: lista en vivo sin respuesta en %u ms; corto %d socket(s)", (unsigned)(LIST_TMO_LIVE_MS + ticks_to_millisecs(now - dl)), n);
+            { u64 x0 = xfer_t0; dlog("VIGILANTE: lista en vivo sin respuesta en %u ms; corto %d socket(s)", (unsigned)(x0 && now > x0 ? ticks_to_millisecs(now - x0) : 0), n); }
             xfer_deadline = 0;
         }
     }
