@@ -69,27 +69,36 @@ static volatile int clk_valid = 0;
 static int volume = 220;
 static volatile float alevel = 0;
 static volatile int blk_peak[NBLK];
-/* v1.6 r20: velocidad de reproduccion del audio (y por lo tanto del reloj del video). En vivo pegado al borde el unico colchon
-   posible es el que se gana reproduciendo un poco mas lento que el tiempo real:
-   - durante un anuncio de Twitch (segmentos "Amazon|...") a 0,933x: el fin del anuncio deja un hueco de ~3-5 s hasta que se
-     publica el primer segmento del vivo; antes ese hueco se veia como 1,75-3,7 s de silencio (Ronda 22). Un anuncio de 30 s
-     gana ~2,1 s de colchon (el tono baja ~1 semitono, solo en el anuncio).
-   - despues de quedarse sin audio en vivo se reanuda con ~2 s (46 bloques, antes 88 = 3,75 s de silencio) y se recupera el resto
-     a 0,96x (hasta 60 s o hasta tener ~4,7 s en el anillo); tambien 40 s a 0,96x al terminar un anuncio.
+/* v1.6 r21: colchon en vivo sin cambiar el tono del contenido. El fin de un anuncio de Twitch deja un hueco de ~3-6 s en la lista
+   (no se publica nada hasta el primer segmento del vivo); en r20 se tapaba con varispeed (ASND_ChangePitchVoice a 0,933x en el
+   anuncio y 0,96x en el vivo despues: -1,19 y -0,71 semitonos, escalones sin rampa, Ronda 23). Ahora:
+   - el vivo empieza ~12 s detras del borde (LIVE_START_S, antes 3 segmentos = ~6 s) y la cola guarda hasta 5 segmentos: el hueco
+     del fin del anuncio sale del colchon que ya hay;
+   - durante un anuncio (y solo con el audio del anuncio: blk/dmx_ad) el colchon que se gasto se recupera estirando el TIEMPO del
+     audio a TEMPO_AD con WSOLA (mismo tono: el DSP sigue a 48000 Hz), con rampa de TEMPO_RAMP por segundo y histeresis
+     (entra con menos de CUSH_LOW s, sale con CUSH_HIGH s o mas, >= 4 s por estado). El contenido del canal va siempre a 1x: al
+     terminar el anuncio el estirador se vacia en el borde (sin rampa, porque ahi ya hay un corte de imagen);
+   - el reloj del video sigue el tempo del bloque que suena (blk_tempo), asi el video del anuncio va igual de lento y no se desfasa.
    En VOD siempre 1x. */
-#define RATE_NORMAL 48000
-#define RATE_AD     44800
-#define RATE_CATCH  46080
-#define CATCH_FULL  110
-#define CATCH_LOW   64                  /* r20: ~2,7 s */
-static volatile int a_rate = RATE_NORMAL;
-static volatile u64 catch_until = 0;
-static int catch_on = 0; static u64 catch_t = 0;   /* r20: histeresis del recupero */
+#define TEMPO_AD    0.92f
+#define TEMPO_AD_LOW 0.88f              /* con poco colchon (< CUSH_DEEP s, histeresis hasta CUSH_DEEP_OFF): un anuncio de 30 s gana ~4 s */
+#define CUSH_DEEP   8.0
+#define CUSH_DEEP_OFF 10.0
+#define TEMPO_RAMP  0.02f               /* por segundo de audio: 1 -> 0,92 en 4 s */
+#define CUSH_LOW    10.5                /* s de colchon (anillo + cola + segmentos publicados sin bajar) */
+#define CUSH_HIGH   12.5
+#define LIVE_START_S 11.0               /* empezar el vivo con >= 11 s de segmentos por delante (si la lista los tiene) */
+static volatile float blk_tempo[NBLK];
+static volatile float clk_tempo = 1.0f;
+static float wr_tempo = 1.0f;           /* tempo del audio que se esta escribiendo (hilo de demux) */
+static volatile double aud_wr_pts = -1; /* r21: PTS (fin) del ultimo audio escrito en el anillo: hasta donde llega el audio en cola */
 static volatile u8 blk_ad[NBLK];
 static volatile int dmx_ad = 0, net_ad = 0;
-static volatile u32 rate_ad_blk = 0, rate_catch_blk = 0;   /* bloques reproducidos a cada velocidad (estadistica) */
+static volatile double sq_dur = 0, net_ahead_s = 0;   /* r21: segundos en la cola de segmentos / publicados y todavia sin bajar */
+static double net_dur_next = 0;
+static volatile u32 ts_out_blk = 0, ts_iters = 0, ts_us = 0, ts_us_max = 0;   /* estadistica del estirador */
 #ifdef HOME_DEMO
-static int t_sinvel = 0;   /* solo pruebas: "prueba-sinvel.txt" = 1 -> comportamiento r19 (siempre 1x, reanudar con 88 bloques en vivo) */
+static int t_sinvel = 0;   /* solo pruebas: "prueba-sinvel.txt" = 1 -> sin estirar anuncios y empezando a 3 segmentos (r19/r20 sin velocidad) */
 #define SINVEL t_sinvel
 #else
 #define SINVEL 0
@@ -169,7 +178,7 @@ static int restart_streak = 0;
 static int wd_phase = 0, n_restart = 0; static u64 wd_t = 0, last_show_t = 0;
 
 /* ------------------------------------------------------------------ cola de segmentos */
-typedef struct seg { unsigned char *d; int n; int ad; struct seg *next; } seg_t;   /* r20: ad = segmento de anuncio */   /* n == 0: marca "nuevo init fMP4" */
+typedef struct seg { unsigned char *d; int n; int ad; double dur; struct seg *next; } seg_t;   /* r20: ad = segmento de anuncio */   /* n == 0: marca "nuevo init fMP4" */
 static volatile int reopen_req = 0;     /* el demuxer tiene que reabrirse (cambio el init fMP4, p. ej. anuncio) */
 /* v1.3: antes 30 (~60 s). El reabrir existe por una fuga real (ver net_thread_body: el indice del
    demuxer mov crece sin limite en vivo fMP4, MEM2 bajaba 0,4-1 MB/min), asi que no se quita. La
@@ -236,22 +245,23 @@ static seg_t *rd_seg = NULL; static int rd_pos = 0;
 static void sq_push(unsigned char *d, int n) {
     seg_t *s = malloc(sizeof(seg_t));
     if (!s) { sp_free(d); return; }
-    s->d = d; s->n = n; s->ad = net_ad; s->next = NULL;
+    s->d = d; s->n = n; s->ad = net_ad; s->dur = net_dur_next; net_dur_next = 0; s->next = NULL;
     LWP_MutexLock(mtx);
     if (sq_tail) sq_tail->next = s; else sq_head = s;
-    sq_tail = s; sq_bytes += n; sq_count++;
+    sq_tail = s; sq_bytes += n; sq_count++; sq_dur += s->dur;
     LWP_MutexUnlock(mtx);
 }
 static seg_t *sq_pop(void) {
     seg_t *s;
     LWP_MutexLock(mtx);
     s = sq_head;
-    if (s) { sq_head = s->next; if (!sq_head) sq_tail = NULL; sq_bytes -= s->n; sq_count--; }
+    if (s) { sq_head = s->next; if (!sq_head) sq_tail = NULL; sq_bytes -= s->n; sq_count--; sq_dur -= s->dur; if (!sq_head) sq_dur = 0; }
     LWP_MutexUnlock(mtx);
     return s;
 }
 static void sq_clear(void) {
     seg_t *s;
+    net_ahead_s = 0;
     while ((s = sq_pop())) { sp_free(s->d); free(s); }
     if (rd_seg) { sp_free(rd_seg->d); free(rd_seg); rd_seg = NULL; }
     rd_pos = 0;
@@ -291,44 +301,12 @@ static void starve_note(void) {
     u64 now = gettime(); int i, n = 0;
     for (i = 0; i < 3; i++) if (starve_hist[i] && ticks_to_millisecs(now - starve_hist[i]) < 90000) n++;
     starve_hist[starve_hi] = now; starve_hi = (starve_hi + 1) % 3;
-    /* r20: en vivo el primer corte se reanuda con RESUME_BLK (+ recuperacion a 0,96x, ver a_rate); si vuelve a secarse en 90 s, con
+    /* r20: en vivo el primer corte se reanuda con RESUME_BLK (r21: sin recupero a 0,96x; tras un corte de red el borde sigue avanzando y el
+       colchon se rellena solo con los segmentos atrasados); si vuelve a secarse en 90 s, con
        RESUME_BLK_MID. En VOD como antes (46 y despues 88). */
     if (vod_mode) resume_need = n >= 1 ? RESUME_BLK_BIG : RESUME_BLK;
     else if (SINVEL) resume_need = RESUME_BLK_BIG;
     else resume_need = n >= 1 ? RESUME_BLK_MID : RESUME_BLK;
-}
-static int full_blocks_isr(void);
-/* r20: elige la velocidad para el bloque k (llamado desde el callback del DSP y al arrancar la voz) */
-static void rate_pick(int k) {
-    static int prev_ad = 0;
-    int want = RATE_NORMAL;
-    if (!vod_mode && !SINVEL) {
-        /* fin del anuncio: el colchon ganado alcanza para el hueco hasta el primer segmento del vivo, pero despues se queda en
-           ~1,5 s (r20-A: audio min 33-42 bloques); 40 s mas a 0,96x lo llevan a ~3 s sin tener que secarse primero */
-        static u64 ad_t0 = 0;
-        if (prev_ad && !blk_ad[k]) catch_until = gettime() + secs_to_ticks(40);
-        if (!prev_ad && blk_ad[k]) ad_t0 = gettime();
-        prev_ad = blk_ad[k];
-        /* tope de 90 s seguidos (~6 s ganados): si Twitch cambiara el titulo de los segmentos del vivo y todo pareciera anuncio,
-           el canal no queda entero a 0,933x ni se va atrasando del borde */
-        if (blk_ad[k] && ticks_to_millisecs(gettime() - ad_t0) < 90000) want = RATE_AD;
-        else if (catch_until && gettime() < catch_until) {
-            /* r20 (F): el anillo sube a ~125 cada vez que entra un segmento y baja hasta el proximo: con un solo umbral (110) la
-               velocidad cambiaba cada ~1,5 s (r20-F: 38 cambios en 40 s). Ahora con histeresis: entra con menos de CATCH_LOW, sale
-               con CATCH_FULL o mas, y cada estado dura al menos 4 s. */
-            int fb = full_blocks_isr(); u64 now = gettime();
-            if (!catch_t || ticks_to_millisecs(now - catch_t) >= 4000) {
-                if (!catch_on && fb < CATCH_LOW) { catch_on = 1; catch_t = now; }
-                else if (catch_on && fb >= CATCH_FULL) { catch_on = 0; catch_t = now; }
-            }
-            if (catch_on) want = RATE_CATCH;
-        } else catch_on = 0;
-    }
-    if (want == RATE_AD) rate_ad_blk++; else if (want == RATE_CATCH) rate_catch_blk++;
-    if (want != a_rate) {
-        a_rate = want;   /* el reloj se vuelve a anclar enseguida (voice_cb / voice_start) */
-        if (voice_on) ASND_ChangePitchVoice(0, want);
-    }
 }
 #define RESUME_TIMEOUT_MS() (resume_need > RESUME_BLK ? 7000 : 4000)
 static void voice_cb(s32 v) {
@@ -342,12 +320,11 @@ static void voice_cb(s32 v) {
         if (fb < resume_need && !(fb >= 8 && ticks_to_millisecs(gettime() - starve_t) > RESUME_TIMEOUT_MS())) return;
     }
     if (blk_state[k] == B_FULL) {
-        rate_pick(k);
         if (ASND_AddVoice(0, blk[k], BLKBYTES) == SND_OK) {
             int prev = (k + NBLK - 1) % NBLK, done = (k + NBLK - 2) % NBLK;
             blk_state[k] = B_QUEUED;
             if (blk_state[done] == B_QUEUED) blk_state[done] = B_FREE;
-            clk_pts = blk_pts[prev]; clk_t0 = gettime(); clk_valid = 1;
+            clk_pts = blk_pts[prev]; clk_tempo = blk_tempo[prev]; clk_t0 = gettime(); clk_valid = 1;
             alevel = blk_peak[prev] / 32768.0f;
             play_next = (k + 1) % NBLK;
             starved = 0;
@@ -368,19 +345,20 @@ static void voice_start(void) {
     play_next = (k + 1) % NBLK;
     starved = 0;
     voice_on = 1;
-    clk_pts = blk_pts[k]; clk_t0 = gettime(); clk_valid = 1;
-    rate_pick(k);
-    ASND_SetVoice(0, VOICE_STEREO_16BIT, a_rate, 0, blk[k], BLKBYTES, volume, volume, voice_cb);
+    clk_pts = blk_pts[k]; clk_tempo = blk_tempo[k]; clk_t0 = gettime(); clk_valid = 1;
+    ASND_SetVoice(0, VOICE_STEREO_16BIT, 48000, 0, blk[k], BLKBYTES, volume, volume, voice_cb);
 }
 
+static void ts_reset(void);
 static void voice_reset(void) {
     int i;
+    ts_reset();
     voice_on = 0;
     ASND_StopVoice(0);
     for (i = 0; i < NBLK; i++) blk_state[i] = B_FREE;
     play_next = 0; wr_blk = 0; wr_fill = 0; starved = 0; clk_valid = 0; alevel = 0;
     memset(starve_hist, 0, sizeof starve_hist); starve_hi = 0; resume_need = RESUME_BLK;
-    a_rate = RATE_NORMAL; catch_until = 0; dmx_ad = 0; catch_on = 0; catch_t = 0;
+    clk_tempo = 1.0f; wr_tempo = 1.0f; aud_wr_pts = -1; dmx_ad = 0;
 }
 
 static int full_blocks(void) {
@@ -388,13 +366,12 @@ static int full_blocks(void) {
     for (i = 0; i < NBLK; i++) if (blk_state[i] == B_FULL) n++;
     return n;
 }
-static int full_blocks_isr(void) { return full_blocks(); }
 
 static double tp_clock(int *valid) {
     if (paused) { *valid = pause_clk_ok; return pause_clk; }
     if (has_audio) {
         if (!clk_valid) { *valid = 0; return 0; }
-        double e = ticks_to_microsecs(gettime() - clk_t0) / 1e6 * (a_rate / 48000.0);   /* r20: a 0,96x el reloj avanza 0,96 s por segundo */
+        double e = ticks_to_microsecs(gettime() - clk_t0) / 1e6 * clk_tempo;   /* r21: bloque estirado a 0,92 -> el reloj avanza 0,92 s por segundo */
         if (e > BLKFR / 48000.0 * 1.5) e = BLKFR / 48000.0 * 1.5;
         *valid = 1;
         return clk_pts + e;
@@ -456,7 +433,6 @@ static void audio_resume_check(void) {
         ASND_StopVoice(0);
         for (i2 = 0; i2 < NBLK; i2++) if (blk_state[i2] == B_QUEUED) blk_state[i2] = B_FREE;
         while (blk_state[play_next] != B_FULL) play_next = (play_next + 1) % NBLK;
-        if (!vod_mode) catch_until = gettime() + secs_to_ticks(60);   /* r20: recuperar el colchon a 0,96x */
         voice_start();
         pstate = TP_PLAYING;
     }
@@ -469,16 +445,13 @@ static void push_pcm(const short *p, int frames, double pts) {
             if (!voice_on && !paused && full_blocks() >= START_BLK) voice_start();
             DW(dmx, "pcm-lleno"); usleep(6000); continue;
         }
-        if (wr_fill == 0) { blk_pts[wr_blk] = pts; blk_peak[wr_blk] = 0; blk_ad[wr_blk] = dmx_ad ? 1 : 0; }
-#ifdef HOME_DEMO
-        { static int lr = RATE_NORMAL; int r = a_rate; if (r != lr) { dlog("audio: velocidad %d Hz (%s) | audio %d blq vq %d", r, r == RATE_AD ? "anuncio" : r == RATE_CATCH ? "recupero colchon" : "normal", full_blocks(), vq_count()); lr = r; } }
-#endif
+        if (wr_fill == 0) { blk_pts[wr_blk] = pts; blk_peak[wr_blk] = 0; blk_ad[wr_blk] = dmx_ad ? 1 : 0; blk_tempo[wr_blk] = wr_tempo; if (wr_tempo < 0.999f) ts_out_blk++; }
         int take = BLKFR - wr_fill, i, pk = blk_peak[wr_blk];
         if (take > frames) take = frames;
         memcpy(blk[wr_blk] + wr_fill * 2, p, take * 4);
         for (i = 0; i < take * 2; i += 8) { int a = p[i] < 0 ? -p[i] : p[i]; if (a > pk) pk = a; }
         blk_peak[wr_blk] = pk;
-        wr_fill += take; p += take * 2; frames -= take; pts += take / 48000.0;
+        wr_fill += take; p += take * 2; frames -= take; pts += take * (double)wr_tempo / 48000.0; aud_wr_pts = pts;
         if (wr_fill == BLKFR) {
             DCFlushRange(blk[wr_blk], BLKBYTES);
             blk_state[wr_blk] = B_FULL;
@@ -488,6 +461,153 @@ static void push_pcm(const short *p, int frames, double pts) {
             if (!voice_on && !paused && fb >= START_BLK) { voice_start(); pstate = TP_PLAYING; }
             else audio_resume_check();
         }
+    }
+}
+
+/* ================================================================== r21: estirar el tiempo del audio de los anuncios (WSOLA) */
+/* Como el TDStretch de SoundTouch: secuencias de 40 ms que se pegan con un cruce de 8 ms; cada secuencia se busca dentro de 15 ms
+   donde mejor continua la anterior (correlacion), y la entrada avanza tempo x 32 ms por cada 32 ms de salida. El tono no cambia (el
+   DSP sigue a 48000 Hz); a tempo 1 la salida es la entrada. Solo corre en el hilo de demux. Costo: ~100 correlaciones de 384
+   muestras por cada 32 ms de salida (busqueda gruesa de a 8 + fina), < 1,5 MFLOP/s; se mide en ts_us. */
+#define TS_SEQ  1920
+#define TS_OVL  384
+#define TS_SEEK 720
+#define TS_BUF  16384
+static short ts_in[TS_BUF * 2];
+static short ts_out[(TS_SEQ - TS_OVL) * 2];
+static short ts_mid[TS_OVL * 2];
+static float ts_midm[TS_OVL];
+static int ts_n = 0, ts_mid_at = 0, ts_active = 0;
+static double ts_pts0 = 0, ts_frac = 0;
+static float ts_tempo = 1.0f;
+static int ts_on = 0, ts_deep = 0; static u64 ts_on_t = 0, ts_ad_t0 = 0;
+static int ts_prev_ad = 0;
+static double cmin_prev = 1e9, cmin_cur = 1e9; static u64 cwin_t = 0;   /* minimo movil del colchon */
+
+static int ts_best_offset(void) {
+    int i, off, best = 0; float bc = -1e30f;
+    for (i = 0; i < TS_OVL; i++) ts_midm[i] = (float)ts_mid[2 * i] + (float)ts_mid[2 * i + 1];
+    int lo = 0, hi = TS_SEEK, step = 8, pass;
+    for (pass = 0; pass < 2; pass++) {
+        for (off = lo; off < hi; off += step) {
+            const short *c = ts_in + 2 * off;
+            float acc = 0, en = 1.0f;
+            for (i = 0; i < TS_OVL; i += 2) {   /* cada 2 muestras: alcanza para elegir el empalme */
+                float v = (float)c[2 * i] + (float)c[2 * i + 1];
+                acc += v * ts_midm[i]; en += v * v;
+            }
+            float sc = acc / sqrtf(en);
+            if (sc > bc) { bc = sc; best = off; }
+        }
+        lo = best - 7; if (lo < 0) lo = 0;
+        hi = best + 8; if (hi > TS_SEEK) hi = TS_SEEK;
+        step = 1;
+    }
+    return best;
+}
+/* vacia el estirador sin costura: lo que sigue a la ultima secuencia es la entrada cruda desde ts_mid_at */
+static void ts_flush(void) {
+    if (!ts_active) return;
+    int n = ts_n - ts_mid_at;
+    double p = ts_pts0 + ts_mid_at / 48000.0;
+    ts_active = 0; ts_tempo = 1.0f; wr_tempo = 1.0f;
+    if (n > 0) push_pcm(ts_in + 2 * ts_mid_at, n, p);
+    ts_n = 0; ts_mid_at = 0; ts_frac = 0;
+#ifdef HOME_DEMO
+    dlog("audio: estirador vaciado (%d muestras crudas) | audio %d blq sq %d (%.1f s) colchon %.1f s", n, full_blocks(), sq_count, (double)sq_dur, full_blocks() * (BLKFR / 48000.0) + sq_dur + net_ahead_s);
+#endif
+}
+static void ts_reset(void) { ts_active = 0; ts_n = 0; ts_mid_at = 0; ts_frac = 0; ts_tempo = 1.0f; wr_tempo = 1.0f; ts_on = 0; ts_on_t = 0; ts_prev_ad = 0; ts_ad_t0 = 0; ts_deep = 0; cwin_t = 0; }
+static double ts_cushion(void) {
+    double r = 0;   /* lo que falta leer del segmento actual */
+    if (rd_seg && rd_seg->n > 0 && rd_pos < rd_seg->n) r = rd_seg->dur * (rd_seg->n - rd_pos) / (double)rd_seg->n;
+    return full_blocks() * (BLKFR / 48000.0) + sq_dur + r + net_ahead_s;
+}
+
+/* entrada del audio decodificado (en lugar de push_pcm) */
+static void ts_feed(const short *p, int n, double pts) {
+    int ad = dmx_ad && !vod_mode && !SINVEL;
+    u64 now = gettime();
+    /* el contenido nunca se estira: al pasar de anuncio a vivo, vaciar enseguida (sin esperar la rampa ni los 4 s) */
+    if (!ad) {
+        if (ts_on) {
+#ifdef HOME_DEMO
+            dlog("audio: estirar anuncio NO (fin del anuncio, tempo %.3f, %u ms en el estado) | colchon %.1f s", ts_tempo, (unsigned)ticks_to_millisecs(now - ts_on_t), ts_cushion());
+#endif
+            ts_on = 0; ts_deep = 0; ts_on_t = now;
+        }
+        ts_flush(); ts_prev_ad = 0;
+        push_pcm(p, n, pts);
+        return;
+    }
+    if (!ts_prev_ad) { ts_ad_t0 = now; cwin_t = 0; }
+    ts_prev_ad = 1;
+    /* decision con histeresis y >= 4 s por estado; tope de 120 s estirando seguidos (si todo pareciera anuncio). El colchon sube 2 s
+       de golpe cada vez que entra un segmento y baja hasta el proximo (diente de sierra): se decide con el minimo de los ultimos 4-8 s */
+    {
+        double c0 = ts_cushion();
+        if (!cwin_t || ticks_to_millisecs(now - cwin_t) >= 4000) { cmin_prev = cwin_t ? cmin_cur : c0; cmin_cur = c0; cwin_t = now; }
+        else if (c0 < cmin_cur) cmin_cur = c0;
+        double c = cmin_prev < cmin_cur ? cmin_prev : cmin_cur;
+        /* r21: un solo estado de velocidad para el audio del anuncio (1x / TEMPO_AD / TEMPO_AD_LOW) y un solo reloj: cualquier
+           cambio de velocidad espera >= 4 s desde el anterior (Ronda 23 nota 3: antes el encendido y el nivel tenian relojes
+           separados y podian cambiar con 1,2 s de diferencia). La unica excepcion es el fin del anuncio (arriba): el contenido
+           nunca se estira. */
+        int hold = !ts_on_t || ticks_to_millisecs(now - ts_on_t) >= 4000;
+        int capped = ticks_to_millisecs(now - ts_ad_t0) > 120000;
+        int lvl = ts_on ? (ts_deep ? 2 : 1) : 0, want = lvl;
+        if (hold) {
+            if (capped) want = 0;
+            else if (lvl == 0) { if (c < CUSH_LOW) want = c < CUSH_DEEP ? 2 : 1; }
+            else if (c >= CUSH_HIGH) want = 0;
+            else if (lvl == 1 && c < CUSH_DEEP) want = 2;
+            else if (lvl == 2 && c >= CUSH_DEEP_OFF) want = 1;
+        }
+        if (want != lvl) {
+#ifdef HOME_DEMO
+            dlog("audio: estirar anuncio %s (colchon %.1f s: anillo %d blq, cola %d seg %.1f s, publicados %.1f s; %u ms en el estado anterior)", want == 0 ? "NO (1x)" : want == 1 ? "SI 0.92" : "SI 0.88", c, full_blocks(), sq_count, (double)sq_dur, (double)net_ahead_s, ts_on_t ? (unsigned)ticks_to_millisecs(now - ts_on_t) : 0);
+#endif
+            ts_on = want > 0; ts_deep = want == 2; ts_on_t = now;
+        }
+    }
+    if (!ts_active) {
+        if (!ts_on) { push_pcm(p, n, pts); return; }
+        ts_active = 1; ts_n = 0; ts_mid_at = 0; ts_frac = 0; ts_tempo = 1.0f; ts_pts0 = pts;
+    }
+    /* continuidad: un salto de PTS (empalme) vacia y empieza de nuevo */
+    if (ts_n > 0 && fabs(pts - (ts_pts0 + ts_n / 48000.0)) > 0.05) {
+        int keep_on = ts_on;
+        ts_flush(); ts_active = keep_on; ts_n = 0; ts_mid_at = 0; ts_pts0 = pts; ts_frac = 0;
+        if (!ts_active) { push_pcm(p, n, pts); return; }
+    }
+    if (ts_n == 0) ts_pts0 = pts;
+    while (n > 0 && !abort_req) {
+        int take = TS_BUF - ts_n; if (take > n) take = n;
+        memcpy(ts_in + 2 * ts_n, p, take * 4); ts_n += take; p += take * 2; n -= take; pts += take / 48000.0;
+        while (ts_n >= TS_SEEK + TS_SEQ && !abort_req) {
+            u64 t0 = gettime();
+            float target = ts_on ? (ts_deep ? TEMPO_AD_LOW : TEMPO_AD) : 1.0f, step = TEMPO_RAMP * (TS_SEQ - TS_OVL) / 48000.0f;
+            if (ts_tempo > target) { ts_tempo -= step; if (ts_tempo < target) ts_tempo = target; }
+            else if (ts_tempo < target) { ts_tempo += step; if (ts_tempo > target) ts_tempo = target; }
+            if (!ts_on && ts_tempo >= 0.9999f) { ts_flush(); break; }   /* volvio a 1x: seguir sin estirar */
+            memcpy(ts_mid, ts_in + 2 * ts_mid_at, TS_OVL * 4);   /* lo que sigue a la ultima salida (entrada cruda) */
+            int off = ts_best_offset(), i;
+            /* cruce mid -> entrada[off] y despues la secuencia tal cual */
+            for (i = 0; i < TS_OVL; i++) {
+                int w = i, wm = TS_OVL - i;
+                ts_out[2 * i]     = (short)((ts_mid[2 * i] * wm + ts_in[2 * (off + i)] * w) / TS_OVL);
+                ts_out[2 * i + 1] = (short)((ts_mid[2 * i + 1] * wm + ts_in[2 * (off + i) + 1] * w) / TS_OVL);
+            }
+            memcpy(ts_out + 2 * TS_OVL, ts_in + 2 * (off + TS_OVL), (TS_SEQ - 2 * TS_OVL) * 4);
+            double opts = ts_pts0 + off / 48000.0;
+            double sk = ts_tempo * (TS_SEQ - TS_OVL) + ts_frac; int nsk = (int)sk; ts_frac = sk - nsk;
+            ts_mid_at = off + TS_SEQ - TS_OVL - nsk;
+            memmove(ts_in, ts_in + 2 * nsk, (ts_n - nsk) * 4); ts_n -= nsk; ts_pts0 += nsk / 48000.0;
+            u32 us = (u32)ticks_to_microsecs(gettime() - t0); ts_us += us; if (us > ts_us_max) ts_us_max = us; ts_iters++;
+            wr_tempo = ts_tempo;
+            push_pcm(ts_out, TS_SEQ - TS_OVL, opts);
+        }
+        if (!ts_active) { if (n > 0) push_pcm(p, n, pts); return; }
     }
 }
 
@@ -634,7 +754,13 @@ static int fetch_t(const char *url, mem_t *m, size_t max, long tmo) { return fet
 #define LIST_TMO_RETRY_MS 2500L
 static int list_fails_now = 0;
 static long list_tmo_live(void) {
-    if (list_fails_now > 0) return LIST_TMO_RETRY_MS;
+    /* r21: el reintento (conexion nueva, 0,5-0,8 s) tampoco puede durar mas que el audio que queda: con 2,4 s en el anillo los 2,5 s
+       fijos aseguraban el corte si el reintento tambien se colgaba (r21-T2: lista real colgada 3 s + reintento colgado = 1,45 s sin
+       audio). Ahora entre 1,3 y 2,5 s segun el audio en cola (lo que queda menos 0,6 s). */
+    if (list_fails_now > 0) {
+        long t = has_audio ? (long)(full_blocks() * (BLKFR * 1000L / 48000)) - 600L : LIST_TMO_RETRY_MS;
+        return t < 1300L ? 1300L : t > LIST_TMO_RETRY_MS ? LIST_TMO_RETRY_MS : t;
+    }
     if ((has_audio && full_blocks() < 70) || (has_video && vq_count() < 90)) return LIST_TMO_LOW_MS;
     return LIST_TMO_LIVE_MS;
 }
@@ -991,6 +1117,10 @@ static void *net_thread_body(void *arg) {
         if (vod_mode == 1 && endlist) { double t = 0; int k; for (k = 0; k < nseg; k++) t += seg_dur[k]; vod_total = t; }
         if (next_seq < 0 || next_seq < seq0 || next_seq > seq0 + nseg + 2) {
             int back = td >= 8 ? 2 : 3;
+            if (!vod_mode && !endlist && !SINVEL) {   /* r21: en vivo empezar con >= LIVE_START_S de segmentos por delante (2 s -> 6) */
+                double a = 0; int k = nseg; while (k > 0 && a < LIVE_START_S) a += seg_dur[--k];
+                back = nseg - k; if (back < 3) back = 3;
+            }
 #ifdef HOME_DEMO
             { static int db = -2; if (db == -2) { char bb[8] = ""; db = sh_cfg_read("prueba-borde.txt", bb, sizeof bb) ? atoi(bb) : -1; } if (db > 0) back = db; }   /* solo pruebas: empezar a N segmentos del borde en vivo (1 = sin colchon) */
 #endif
@@ -1005,7 +1135,7 @@ static void *net_thread_body(void *arg) {
         int got = 0, need_master = 0;
         for (i = (int)(next_seq - seq0); i < nseg && !abort_req; i++) {
             if (slow >= 3 && fallback_url[0]) break;
-            DW(net, "cola-llena"); while (!abort_req && (sq_count >= 3 || sq_bytes > 8 * 1024 * 1024)) usleep(20000);
+            DW(net, "cola-llena"); while (!abort_req && (sq_count >= (vod_mode || SINVEL ? 3 : 5) || sq_bytes > 8 * 1024 * 1024)) usleep(20000);   /* r21: en vivo 5 (colchon de hasta ~15 s) */
             DW(net, "seg");
             if (abort_req) break;
             if (seg_map[i]) {
@@ -1070,6 +1200,8 @@ static void *net_thread_body(void *arg) {
                     memmove(s.d, s.d + o, s.n - o); s.n -= o;
                 }
                 net_ad = seg_ad[i];
+                net_dur_next = seg_dur[i];
+                { double a = 0; int j; for (j = i + 1; j < nseg; j++) a += seg_dur[j]; net_ahead_s = vod_mode ? 0 : a; }   /* r21: publicados sin bajar */
                 sq_push(s.d, (int)s.n);
                 last_short_ad = seg_ad[i] && seg_dur[i] < 1.0;   /* r20: ultimo pedazo de un anuncio: el vivo esta por aparecer */
 #ifdef HOME_DEMO
@@ -1332,7 +1464,7 @@ static void *dmx_thread_body(void *arg) {
                         uint8_t *o[1] = { (uint8_t *)outbuf };
                         int n = swr_convert(swr, o, 8192, (const uint8_t **)fr->extended_data, fr->nb_samples);
                         if (n > 0) {
-                            push_pcm(outbuf, n, pts);
+                            ts_feed(outbuf, n, pts);   /* r21: (anuncios) estirar el tiempo sin cambiar el tono */
                             a_next = pts + n / 48000.0;
                         }
                     }
@@ -1478,7 +1610,7 @@ static void *vid_thread_body(void *arg) {
         double ppts = pk->pts != AV_NOPTS_VALUE ? pk->pts * av_q2d(vtb) : (pk->dts != AV_NOPTS_VALUE ? pk->dts * av_q2d(vtb) : -1);
         double lag = (valid && ppts >= 0) ? clock - ppts : 0;
         int key = (pk->flags & AV_PKT_FLAG_KEY) != 0;
-        if (lag > 10 || lag < -10) lag = 0;      /* discontinuidad (v1.6: antes 30 s; un salto de 29 s de un anuncio descartaba todos los cuadros no clave): no descartar */
+        if (lag < -10 || (lag > 10 && !vod_mode)) lag = 0;      /* r21: en VOD no hay saltos de linea de tiempo: un paquete muy atrasado se descarta; discontinuidad (v1.6: antes 30 s; un salto de 29 s de un anuncio descartaba todos los cuadros no clave): no descartar */
         /* v1.3: sin filtro de desbloqueo tambien en 360p/270p (antes solo > 640x368): es ~20-30% del
            tiempo de decodificacion H.264 por software; a esta resolucion apenas se nota. 160p lo conserva. */
         vc->skip_loop_filter = (vc->height >= 240 || vc->width * vc->height > 640 * 368) ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
@@ -1500,8 +1632,21 @@ static void *vid_thread_body(void *arg) {
                 nframes++;
                 stream_w = fr->width; stream_h = fr->height;
                 clock = tp_clock(&valid);
-                if (valid && fpts < clock - 0.25 && fpts > clock - 10 && ticks_to_millisecs(gettime() - last_store) < 700) { drop_note(); continue; }
+                if (valid && fpts < clock - 0.25 && (vod_mode || fpts > clock - 10) && ticks_to_millisecs(gettime() - last_store) < 700) { drop_note(); continue; }
                 if (fr->format != AV_PIX_FMT_YUV420P && fr->format != AV_PIX_FMT_YUVJ420P) continue;
+                /* r21: cuadro > 1 s por delante del reloj con su audio ya en el anillo (despues de un hueco de paquetes): esperar a que el
+                   reloj llegue en vez de llenar los cuadros con el futuro (hasta 6 s; no con el audio seco, ahi manda el reloj de pared) */
+                if (valid && has_audio && !starved && fpts > clock + 1.0 && aud_wr_pts >= 0 && fpts <= aud_wr_pts + 1.0) {
+                    u64 w0 = gettime();
+#ifdef HOME_DEMO
+                    dlog("video: cuadro %.2f s adelantado (reloj %.2f, audio en cola hasta %.2f): espero al reloj", fpts - clock, clock, (double)aud_wr_pts);
+#endif
+                    while (!abort_req && !paused && !starved && ticks_to_millisecs(gettime() - w0) < 6000) {
+                        clock = tp_clock(&valid);
+                        if (!valid || fpts <= clock + 0.3) break;
+                        usleep(10000);
+                    }
+                }
                 store_frame(fr, fpts);
                 last_store = gettime();
             }
@@ -1574,21 +1719,7 @@ static void wd_restart(const char *why) {
     else snprintf(pstatus, sizeof(pstatus), T("Reconectando... (%s)"), T(why));
     abort_req = 1; wd_phase = 1; wd_t = gettime(); pstate = TP_CONNECTING;
 }
-static void wd_tick(void) {
-    u64 now = gettime();
-    if (wd_phase == 1) {
-        u32 backoff = restart_streak <= 1 ? 500 : (restart_streak >= 8 ? 15000 : 2000 * (restart_streak - 1));
-        if (!(net_done && dmx_done && vid_done)) {
-            if (ticks_to_millisecs(now - wd_t) > 4000 && th_net != LWP_THREAD_NULL && !net_done) { guard_kill_socks(th_net); wd_t = now - (u64)secs_to_ticks(2); }
-            return;
-        }
-        if (ticks_to_millisecs(now - wd_t) < backoff) return;
-        join_and_clean();
-        abort_req = 0; perr[0] = 0; pstate = TP_CONNECTING; wd_phase = 0;
-        play_t0 = last_show_t = last_clk_move = last_seg_t = restart_ok_t = gettime();
-        if (!start_threads()) { snprintf(perr, sizeof(perr), T("No se pudieron crear los hilos.")); pstate = TP_ERROR; }
-        return;
-    }
+static void wd_socks(u64 now) {   /* r21: la parte del vigilante que corta sockets colgados (tambien con un menu abierto, ver tp_service) */
     {   /* r19: lista en vivo pasada de su tope (3 s) sin que curl vuelva: cortar su socket ya (el colchon es de ~4-6 s) */
         u64 dl = xfer_deadline;
         if (dl && now > dl && ticks_to_millisecs(now - dl) > 60 && th_net != LWP_THREAD_NULL && !net_done) {
@@ -1617,12 +1748,29 @@ static void wd_tick(void) {
             }
         }
     }
+}
+static void wd_tick(void) {
+    u64 now = gettime();
+    if (wd_phase == 1) {
+        u32 backoff = restart_streak <= 1 ? 500 : (restart_streak >= 8 ? 15000 : 2000 * (restart_streak - 1));
+        if (!(net_done && dmx_done && vid_done)) {
+            if (ticks_to_millisecs(now - wd_t) > 4000 && th_net != LWP_THREAD_NULL && !net_done) { guard_kill_socks(th_net); wd_t = now - (u64)secs_to_ticks(2); }
+            return;
+        }
+        if (ticks_to_millisecs(now - wd_t) < backoff) return;
+        join_and_clean();
+        abort_req = 0; perr[0] = 0; pstate = TP_CONNECTING; wd_phase = 0;
+        play_t0 = last_show_t = last_clk_move = last_seg_t = restart_ok_t = gettime();
+        if (!start_threads()) { snprintf(perr, sizeof(perr), T("No se pudieron crear los hilos.")); pstate = TP_ERROR; }
+        return;
+    }
+    wd_socks(now);
     if (paused) { last_show_t = last_clk_move = last_seg_t = now; return; }
     if (vod_mode || cur_vmode == VM_AUDIO) { last_show_t = last_clk_move = now; return; }
     u32 since_start = ticks_to_millisecs(now - play_t0);
     if (pstate == TP_CONNECTING || pstate == TP_BUFFERING) {
         if (since_start > 35000) wd_restart(N_("no arranca"));
-        else if (since_start > 20000 && ticks_to_millisecs(now - last_seg_t) > 20000) wd_restart(N_("no llegan segmentos"));
+        else if (since_start > 20000 && now > last_seg_t && ticks_to_millisecs(now - last_seg_t) > 20000) wd_restart(N_("no llegan segmentos"));
         last_show_t = last_clk_move = now;
         return;
     }
@@ -1632,7 +1780,10 @@ static void wd_tick(void) {
         if (v && fabs(c - last_clk_val) > 0.05) { last_clk_val = c; last_clk_move = now; }
     } else last_clk_move = now;
     if (!has_video) last_show_t = now;
-    u32 no_seg = ticks_to_millisecs(now - last_seg_t);
+    /* r21: el hilo de red (prioridad mayor) puede escribir last_seg_t despues de que se tomo "now": sin esta guarda la resta daba la
+       vuelta y salia "no llegan segmentos" con un segmento recien bajado (r21-T1: reinicio a los 0,1 s de bajar uno) */
+    u64 ls = last_seg_t;
+    u32 no_seg = now > ls ? ticks_to_millisecs(now - ls) : 0;
     u32 no_pic = ticks_to_millisecs(now - last_show_t);
     u32 no_clk = ticks_to_millisecs(now - last_clk_move);
     if (!net_eof && no_seg > 20000) { wd_restart(N_("no llegan segmentos")); return; }
@@ -1665,6 +1816,17 @@ void tp_guard_info(char *o, int n) {
 }
 
 /* ================================================================== hilo principal */
+/* r21: con un menu encima del video (selector de emotes, teclado...) la UI no llama a tp_picture y el vigilante no corria: en r21-T3
+   la lista en vivo quedo colgada 37,7 s con el selector abierto (sin el corte a los 3 s) y el colchon de 11 s se agoto. Los menus
+   llaman a ui_begin() en cada vuelta (tambien cuando no redibujan) y ui_begin llama a esto: corta sockets colgados y termina un
+   reinicio pendiente, pero no juzga "video congelado" (el video esta tapado a proposito). Solo hilo principal. */
+void tp_service(void) {
+    u64 now = gettime(), l = last_pic_call;
+    if (pstate == TP_IDLE || !l || ticks_to_millisecs(now - l) < 150) return;   /* el video esta en pantalla: ya lo hace tp_picture */
+    if (wd_phase == 1) { wd_tick(); return; }
+    wd_socks(now);
+    if (!paused) { last_show_t = now; }   /* tapado: no contar como video congelado al volver */
+}
 const tv_pic_t *tp_picture(void) {
     int i, valid = 0, best = -1, minp = -1;
     double clock = tp_clock(&valid);
@@ -1708,7 +1870,16 @@ const tv_pic_t *tp_picture(void) {
     }
     if (best < 0 && minp >= 0) {
         if (cur_pic < 0) best = minp;                                    /* primer cuadro: mostrarlo ya */
-        else if (valid && pics[minp].pts > clock + 2.5) best = minp;     /* salto de tiempo */
+        /* salto de tiempo. r21: solo si el cuadro esta mas alla del audio que ya esta en el anillo (o se espera > 6 s): si el audio
+           de ese momento ya esta en cola, el reloj va a llegar. Antes, tras un atasco de video en VOD (la cola de video llena tira
+           paquetes) los cuadros de despues del hueco iban ~5 s por delante del audio (= el anillo) y se mostraban "por salto" para
+           siempre: chat y video +5,0-5,3 s adelantados (Ronda 23, nota 4). */
+        else if (valid && pics[minp].pts > clock + 2.5) {
+            static u64 ahead_t = 0;
+            if (starved || !(has_audio && aud_wr_pts >= 0 && pics[minp].pts <= aud_wr_pts + 1.0)) { best = minp; ahead_t = 0; }
+            else if (!ahead_t) ahead_t = now0;
+            else if (ticks_to_millisecs(now0 - ahead_t) > 6000) { best = minp; ahead_t = 0; }
+        }
         else if (!has_audio && !anchor_ok) best = minp;
         /* v1.3 (de KickWii): el reloj del audio no avanza (DSP sin datos): seguir con reloj de pared */
         else if (has_audio && (starved || !valid) && ticks_to_millisecs(now0 - last_show_t) > 700) best = minp;
@@ -1864,9 +2035,11 @@ void tp_pstat(char *o, int sz) {   /* una linea con la ventana desde la ultima l
     {   /* r20: linea aparte (la de tirones ya pasa los 400 caracteres de dlog) */
         struct mallinfo mi = mallinfo();
         u32 a1 = (u32)SYS_GetArena1Hi() - (u32)SYS_GetArena1Lo(), a2 = (u32)SYS_GetArena2Hi() - (u32)SYS_GetArena2Lo();
-        dlog("r20: desc tapado %u | margen real %u KB (heap libre %u + MEM1 sin tomar %u + MEM2 sin tomar %u) | lista max %u ms | a %d Hz, bloques anuncio %u recupero %u",
+        dlog("r20: desc tapado %u | margen real %u KB (heap libre %u + MEM1 sin tomar %u + MEM2 sin tomar %u) | lista max %u ms | r21: tempo %.3f estirados %u blq, estirador %u us/iter max %u | colchon %.1f s (anillo %d, cola %d seg %.1f s, publicados %.1f s)",
              (unsigned)ps_drop_hidden, (unsigned)((a1 + a2 + (u32)mi.fordblks) / 1024), (unsigned)(mi.fordblks / 1024), (unsigned)(a1 / 1024), (unsigned)(a2 / 1024),
-             (unsigned)ps_list_max, a_rate, (unsigned)rate_ad_blk, (unsigned)rate_catch_blk);
+             (unsigned)ps_list_max, (double)clk_tempo, (unsigned)ts_out_blk, ts_iters ? (unsigned)(ts_us / ts_iters) : 0u, (unsigned)ts_us_max,
+             full_blocks() * (BLKFR / 48000.0) + sq_dur + net_ahead_s, full_blocks(), sq_count, (double)sq_dur, (double)net_ahead_s);
+        ts_us = 0; ts_iters = 0; ts_us_max = 0;
     }
     ps_list_max = 0;
     ps_disc = ps_shown = ps_gap100 = ps_gap200 = ps_gapmax = ps_late100 = ps_latemax = ps_call50 = ps_callmax = 0; ps_starve = 0;
