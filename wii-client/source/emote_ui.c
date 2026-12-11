@@ -278,7 +278,7 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
             if (k == sel) { gfx_rrect(x, y, cell - 2, cell - 2, 8, C_PANEL2, 255); gfx_rframe(x, y, cell - 2, cell - 2, 8, 2, C_ACCENT, 255); }
             char url[200]; const kimg_t *im = emote_url(e->id, url, sizeof url) ? emote_get(url) : NULL;
 #ifdef HOME_DEMO
-            ep_vis++; if (im && im->h > 0) ep_ok++;
+            ep_vis++; if ((im && im->h > 0) || (!im && emote_url(e->id, url, sizeof url) && emote_dead(url))) ep_ok++;   /* r25: un emote muerto cuenta como resuelto */
 #endif
             if (im && im->h > 0) {
                 int h = 32, w = im->w * 32 / im->h; if (w > cell - 8) { w = cell - 8; h = im->h * w / im->w; }

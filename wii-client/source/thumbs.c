@@ -553,6 +553,27 @@ static int fetch_img2(worker_t *w, const char *url, kimg_t *out, int epoch, int 
 }
 
 static volatile unsigned ready_gen = 0;
+/* r25 (Ronda 28 nota 2): con el selector abierto los hilos de descarga van a EMO_PRIO_VIDEO mientras haya emotes del selector por bajar. Un
+   emote muerto (3 intentos fallidos) quedaba contando como pendiente a efectos de la prioridad y la pagina no se daba nunca por terminada:
+   ahora un emote que agoto sus intentos cuenta como resuelto. 1 = hay trabajo del selector (o todavia no se pidio ninguno: el catalogo baja). */
+static int picker_busy(void) {
+    int n2 = 0;
+    for (int i = 0; i < NSLOT; i++) {
+        const slot_t *s = &slots[i];
+        if (s->state == S_FREE || s->emote != 2) continue;
+        n2++;
+        if (s->state == S_WANT || s->state == S_LOADING || (s->state == S_FAIL && s->failures < 3)) return 1;
+    }
+    return n2 == 0;
+}
+int emote_dead(const char *url) {   /* r25: emote del selector que agoto sus intentos */
+    int r = 0;
+    if (!url || !mtx) return 0;
+    LWP_MutexLock(mtx);
+    for (int i = 0; i < NSLOT; i++) if (slots[i].state == S_FAIL && slots[i].failures >= 3 && !strcmp(slots[i].path, url)) { r = 1; break; }
+    LWP_MutexUnlock(mtx);
+    return r;
+}
 static int pending_locked(void) {
     int n = 0;
     for (int i = 0; i < NSLOT; i++) if (slots[i].state == S_WANT || slots[i].state == S_LOADING) n++;
@@ -565,8 +586,13 @@ static void *thread(void *a) {
         int i, pick = -1, g;
         char url[940];
         {   /* r19: la prioridad sigue al estado del video (puede arrancar o cortarse con el selector abierto) */
-            int want = burst ? burst_prio() : PRIO_IDLE;
-            if (want != w->prio && w->th != LWP_THREAD_NULL) { w->prio = want; LWP_SetThreadPriority(w->th, want); }
+            int want = burst && picker_busy() ? burst_prio() : PRIO_IDLE;
+            if (want != w->prio && w->th != LWP_THREAD_NULL) {
+#ifdef HOME_DEMO
+                if (w->id == 0) dlog("emotes: hilo 0 a prioridad %d (selector %s)", want, picker_busy() ? "con trabajo" : "resuelto");
+#endif
+                w->prio = want; LWP_SetThreadPriority(w->th, want);
+            }
         }
         if (w->id >= NWORK_BASE && !burst) {   /* hilo extra con el selector cerrado: suelta la conexion y la memoria y espera */
             if (w->c) { curl_easy_cleanup(w->c); w->c = NULL; }
@@ -602,7 +628,7 @@ static void *thread(void *a) {
 #if defined(IMGTRACE) || defined(IMGBENCH)
             if (!idle_logged && !pend && w->id == 0) { TLOG("IDLE: nada pendiente"); idle_logged = 1; }
 #endif
-            if (burst && !w->warm && !w->c && w->cap >= 8192 && (w->id == 0 || net_ok_once)) {
+            if (burst && !w->warm && !w->c && picker_busy() && w->cap >= 8192 && (w->id == 0 || net_ok_once)) {
                 /* v1.6: selector de emotes abierto (o por abrirse: el catalogo del canal tarda en bajar) y esta conexion aun no existe:
                    abrirla ya con un emote chico, asi el handshake TLS se solapa con la descarga del catalogo y no con la de la grilla */
                 long wc = 0; w->warm = 1;
@@ -738,7 +764,7 @@ void thumbs_shutdown(void) {
 void thumbs_frame(void) {   /* una vez por cuadro dibujado */
     tick++;
     if (burst) {   /* r22: seguir el atraso del video tambien en medio de una descarga larga */
-        int pr = burst_prio();
+        int pr = picker_busy() ? burst_prio() : PRIO_IDLE;   /* r25: resuelto = baja a reposo (antes pisaba la prioridad de los hilos en cada cuadro) */
         for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL && workers[i].prio != pr) { workers[i].prio = pr; LWP_SetThreadPriority(workers[i].th, pr); }
     }
 }

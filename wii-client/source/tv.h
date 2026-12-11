@@ -283,6 +283,7 @@ extern int (*sui_kb_preview)(const char *buf, int x, int y, int w);
 void thumbs_init(void);
 void thumbs_pause(int p);                 /* 1 = no bajar nada (video a pantalla completa) */
 void emote_prefetch(const char *url);   /* v1.6: precarga con menor prioridad */
+int emote_dead(const char *url);          /* r25: emote del selector que agoto sus 3 intentos (cuenta como resuelto) */
 void thumbs_emote_burst(int on);        /* v1.6: selector abierto: hilos de descarga por encima del video */
 const kimg_t *emote_get(const char *url);  /* cola de emotes del chat */
 const kimg_t *thumb_get(const char *path); /* NULL si todavia no esta; la pide */
