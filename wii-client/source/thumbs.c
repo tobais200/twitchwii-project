@@ -69,7 +69,7 @@ typedef struct {
     kimg_t img;
     kanim_t *anim; int anim_want, anim_st; u32 anim_used, anim_retry;
 } slot_t;
-typedef struct { CURL *c; unsigned char *buf; int cap, n, lim; volatile int active; volatile int warm; int id; int prio; lwp_t th; char eb[CURL_ERROR_SIZE]; } worker_t;
+typedef struct { CURL *c; unsigned char *buf; int cap, n, lim; u64 dl; volatile int active; volatile int warm; int id; int prio; lwp_t th; char eb[CURL_ERROR_SIZE]; } worker_t;
 static slot_t slots[NSLOT];
 static worker_t workers[NWORK];
 static mutex_t mtx;
@@ -390,11 +390,11 @@ static size_t wr(char *p, size_t s, size_t n, void *u) {
     w->n += k;
     return k;
 }
-typedef struct { int epoch, emote; } prog_t;
+typedef struct { int epoch, emote; u64 dl; } prog_t;
 static int image_progress(void *v, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) {
     (void)a; (void)b; (void)c; (void)d;
     prog_t *p = (prog_t *)v;
-    return (paused && !p->emote) || p->epoch != gen;
+    return (paused && !p->emote) || p->epoch != gen || (p->dl && gettime() >= p->dl);   /* r24: tope de pared del pedido */
 }
 /* v1.6: sesiones TLS compartidas entre los hilos de descarga (curl share). Cada hilo tiene su conexion, pero las nuevas (los hilos extra del
    selector de emotes, o una reconexion) retoman la sesion ya negociada con el CDN en vez de repetir el handshake completo (cadena de
@@ -412,8 +412,25 @@ static void tls_share_init(void) {
     curl_share_setopt(tls_share, CURLSHOPT_UNLOCKFUNC, ts_unlock);
     curl_share_setopt(tls_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
 }
+#ifndef EMOTE_BUDGET_MS
+#define EMOTE_BUDGET_MS 20000
+#endif
+#ifndef EMOTE_BUDGET_PICKER_MS
+#define EMOTE_BUDGET_PICKER_MS 8000   /* emotes del selector: imagenes chicas estaticas; un emote muerto reintenta 3 veces (4 s entre intentos): antes 3 x 20 s = ~68-80 s de pagina fria */
+#endif
+/* r24: tope de pared de todos los pedidos de UN intento de emote (animado + estatico + alternativo) */
 static int net_get(worker_t *w, const char *url, int epoch, int emote, long *code_out) {
-    char eb[CURL_ERROR_SIZE]; long code = 0; prog_t pr = { epoch, emote };
+    char eb[CURL_ERROR_SIZE]; long code = 0; prog_t pr = { epoch, emote, w->dl };
+    /* r24 (Ronda 27 nota 1): el tope de 20 s era POR PEDIDO y un emote hace hasta 3 seguidos (animado, estatico y alternativo): un emote
+       con red lenta (llega a > 1 KB/s y no activa LOW_SPEED) o colgado podia sostener la pagina fria 60-80 s. Ahora w->dl es el tope de
+       pared de todo el emote (EMOTE_BUDGET_MS): cada pedido usa lo que queda y el callback de progreso lo corta. */
+    long tmo_ms = 20000;
+    if (w->dl) {
+        u64 now = gettime();
+        if (now >= w->dl) { *code_out = 0; return 0; }
+        long rem = (long)ticks_to_millisecs(w->dl - now);
+        if (rem < tmo_ms) tmo_ms = rem < 300 ? 300 : rem;
+    }
     if (!w->c) {
         w->c = curl_easy_init();
         if (!w->c) return 0;
@@ -429,7 +446,7 @@ static int net_get(worker_t *w, const char *url, int epoch, int emote, long *cod
     curl_easy_setopt(c, CURLOPT_XFERINFODATA, &pr);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, wr);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, w);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, 20L);          /* banners grandes por Wi-Fi */
+    curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, tmo_ms);    /* banners grandes por Wi-Fi (20 s); emotes: lo que queda del tope de pared */
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1024L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 6L);
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 6L);
@@ -581,6 +598,7 @@ static void *thread(void *a) {
 #endif
         LWP_MutexUnlock(mtx);
         if (pick < 0) {
+            w->dl = 0;
 #if defined(IMGTRACE) || defined(IMGBENCH)
             if (!idle_logged && !pend && w->id == 0) { TLOG("IDLE: nada pendiente"); idle_logged = 1; }
 #endif
@@ -595,6 +613,8 @@ static void *thread(void *a) {
             usleep(30000); continue;
         }
         idle_logged = 0;
+        u64 slot_t0 = gettime();
+        w->dl = emote ? slot_t0 + millisecs_to_ticks(emote == 2 ? EMOTE_BUDGET_PICKER_MS : EMOTE_BUDGET_MS) : 0;
         kimg_t im = { 0, 0, NULL };
         kanim_t *an = NULL; int ast = A_NONE, ok;
         if (want_anim) {
@@ -611,6 +631,7 @@ static void *thread(void *a) {
             }
             else ok = 1;
         } else ok = fetch_img(w, url, &im, g, emote);
+        w->dl = 0;
         LWP_MutexLock(mtx);
         if (want_anim && (g != gen || slots[pick].state != S_LOADING)) { anim_free(an); an = NULL; }
         else if (want_anim) {

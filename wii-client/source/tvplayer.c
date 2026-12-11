@@ -1222,8 +1222,8 @@ static void *net_thread_body(void *arg) {
         int lok;
         {   /* r22: reintento que, si tambien se colgara, dejaria menos de 1,5 s de audio: lista doble (ver fetch_list_h) */
             long ltmo = list_tmo_live(), ams = has_audio ? (long)(full_blocks() * (BLKFR * 1000L / 48000)) : 99999L;
-            if (!vod_mode && fails > 0 && has_audio && voice_on && ams < ltmo + 1500) {
-                long hms = ams / 6; if (hms < 250) hms = 250; if (hms > 500) hms = 500;   /* r23: antes ams/4 (250-800): con 2 s de audio la segunda conexion salia a ~500-630 ms y el rescate dejaba ~1,3 s */
+            if (!vod_mode && fails > 0 && has_audio && voice_on && ams < ltmo + 2500) {   /* r24: antes ltmo + 1500: el 3er cuelgue seguido (audio ~4 s) esperaba el tope entero de ltmo y dejaba el colchon para el 4to en ~1 s */
+                long hms = ams / 8; if (hms < 200) hms = 200; if (hms > 500) hms = 500;   /* r24: ams/8, 200-500 ms (antes ams/6, 250-500) */   /* r23: antes ams/4 (250-800): con 2 s de audio la segunda conexion salia a ~500-630 ms y el rescate dejaba ~1,3 s */
                 lok = fetch_list_h(lurl, url, &m, ltmo, hms);
             } else lok = fetch_list(lurl, &m);
         }
@@ -1375,6 +1375,10 @@ static void *net_thread_body(void *arg) {
                     segs_since_init = 0;
                 }
             }
+            /* r24 (Ronda 27 nota 2): tras un cuelgue de la lista quedan 4-5 segmentos por bajar; pedidos seguidos (descifrado TLS + demux a
+               prioridad 70-72) dejaban al decodificador sin CPU ~500 ms (hueco de video de 266 ms). Del 2do segmento de la tanda en adelante
+               (con >= 1,5 s de audio en el anillo; del 3ro en adelante siempre) se deja respirar 120 ms al video y a la UI antes de cada pedido. */
+            if (!vod_mode && got >= 1 && has_video && has_audio && pstate == TP_PLAYING && (got >= 2 || full_blocks() >= 36)) usleep(120000);
             resolve(base, seg_uri[i], segu, sizeof(segu));
             mem_t s;
             u64 ts0 = gettime();
