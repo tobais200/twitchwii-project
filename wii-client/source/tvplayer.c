@@ -94,6 +94,12 @@ static volatile int blk_peak[NBLK];
    diente de sierra de un vivo recien abierto es ~9,4 s; 9,6 s de minimo = ~11 s de colchon medio). Si en 90 s estirando el colchon
    no sube 0,5 s (la lista no deja atrasarse mas) se deja de intentar 120 s. */
 #define TEMPO_REC   0.975f
+/* r23 (Ronda 26 nota 3): tras un preroll real en vivo el colchon queda en 5,4-7,4 s y 0,975 tarda ~4 min en subirlo a 9,4 s. Con el colchon
+   muy bajo el recupero es mas fuerte (TEMPO_REC2 = 0,95, mismo WSOLA y misma rampa: ~1 s cada 20 s) hasta CUSH_STRONG_OFF; despues vuelve
+   a 0,975. Es un cambio de velocidad dentro del mismo estado (>= 4 s entre cambios, rampa de 0,02 por segundo: sin saltos ni cambio de tono). */
+#define TEMPO_REC2  0.95f
+#define CUSH_STRONG_ON  7.0
+#define CUSH_STRONG_OFF 8.0
 #define CUSH_REC_ON  8.6
 #define CUSH_REC_OFF 9.6
 #define LIVE_START_S 11.0               /* empezar el vivo con >= 11 s de segmentos por delante (si la lista los tiene) */
@@ -490,10 +496,11 @@ static float ts_midm[TS_OVL];
 static int ts_n = 0, ts_mid_at = 0, ts_active = 0;
 static double ts_pts0 = 0, ts_frac = 0;
 static float ts_tempo = 1.0f;
+static int rec_strong = 0;   /* r23: recupero fuerte (0,95) dentro del estado 3 */
 static int ts_lvl = 0; static u64 ts_on_t = 0, ts_ad_t0 = 0;   /* r22: 0 = 1x, 1 = anuncio 0,92, 2 = anuncio 0,88, 3 = recupero 0,975 */
 static u64 rec_t0 = 0, rec_cool = 0; static double rec_c0 = 0; static int rec_c0_ok = 0;
 #define ts_on (ts_lvl != 0)
-static float ts_target(void) { return ts_lvl == 1 ? TEMPO_AD : ts_lvl == 2 ? TEMPO_AD_LOW : ts_lvl == 3 ? TEMPO_REC : 1.0f; }
+static float ts_target(void) { return ts_lvl == 1 ? TEMPO_AD : ts_lvl == 2 ? TEMPO_AD_LOW : ts_lvl == 3 ? (rec_strong ? TEMPO_REC2 : TEMPO_REC) : 1.0f; }
 static int ts_prev_ad = 0;
 static double cmin_prev = 1e9, cmin_cur = 1e9; static u64 cwin_t = 0;   /* minimo movil del colchon */
 
@@ -530,7 +537,7 @@ static void ts_flush(void) {
     dlog("audio: estirador vaciado (%d muestras crudas) | audio %d blq sq %d (%.1f s) colchon %.1f s", n, full_blocks(), sq_count, (double)sq_dur, full_blocks() * (BLKFR / 48000.0) + sq_dur + net_ahead_s);
 #endif
 }
-static void ts_reset(void) { ts_active = 0; ts_n = 0; ts_mid_at = 0; ts_frac = 0; ts_tempo = 1.0f; wr_tempo = 1.0f; ts_lvl = 0; ts_on_t = 0; ts_prev_ad = 0; ts_ad_t0 = 0; cwin_t = 0; rec_t0 = 0; rec_cool = 0; }
+static void ts_reset(void) { ts_active = 0; ts_n = 0; ts_mid_at = 0; ts_frac = 0; ts_tempo = 1.0f; wr_tempo = 1.0f; ts_lvl = 0; ts_on_t = 0; ts_prev_ad = 0; ts_ad_t0 = 0; cwin_t = 0; rec_t0 = 0; rec_cool = 0; rec_strong = 0; }
 static double ts_cushion(void) {
     double r = 0;   /* lo que falta leer del segmento actual */
     if (rd_seg && rd_seg->n > 0 && rd_pos < rd_seg->n) r = rd_seg->dur * (rd_seg->n - rd_pos) / (double)rd_seg->n;
@@ -567,7 +574,7 @@ static void ts_feed(const short *p, int n, double pts) {
         dlog("audio: estirar %s (fin del anuncio, tempo %.3f, %u ms en el estado) | colchon %.1f s", want ? "recupero 0.975" : "NO (1x)", ts_tempo, (unsigned)ticks_to_millisecs(now - ts_on_t), c0);
 #endif
         ts_lvl = want; ts_on_t = now;
-        if (want == 3) { if (ts_tempo < TEMPO_REC) ts_tempo = TEMPO_REC; rec_t0 = now; rec_c0 = c0; rec_c0_ok = 0; }
+        if (want == 3) { rec_strong = c0 < CUSH_STRONG_ON; if (ts_tempo < ts_target()) ts_tempo = ts_target(); rec_t0 = now; rec_c0 = c0; rec_c0_ok = 0; }
         else ts_flush();
         lvl = want;
     } else {
@@ -586,6 +593,17 @@ static void ts_feed(const short *p, int n, double pts) {
             if (lvl == 1 || lvl == 2) want = 3;   /* no deberia pasar (el borde lo resuelve arriba) */
             if (want == 0 && c < CUSH_REC_ON && (!rec_cool || now > rec_cool)) want = 3;
             else if (want == 3) {
+                if (!rec_strong && c < CUSH_STRONG_ON) {
+                    rec_strong = 1; ts_on_t = now;
+#ifdef HOME_DEMO
+                    dlog("audio: recupero fuerte 0.95 (colchon %.1f s)", c);
+#endif
+                } else if (rec_strong && c >= CUSH_STRONG_OFF) {
+                    rec_strong = 0; ts_on_t = now;
+#ifdef HOME_DEMO
+                    dlog("audio: recupero suave 0.975 (colchon %.1f s)", c);
+#endif
+                }
                 if (c >= CUSH_REC_OFF) want = 0;
                 else if (rec_t0 && !rec_c0_ok && ticks_to_millisecs(now - rec_t0) > 8000) { rec_c0 = c; rec_c0_ok = 1; }   /* r22: la base es el minimo movil (a los 8 s ya esta lleno), no el valor instantaneo del borde (el diente de sierra de 2 s hacia que una subida real pareciera no subir: r22-S1b) */
                 else if (rec_t0 && rec_c0_ok && ticks_to_millisecs(now - rec_t0) > 120000) {   /* 120 s: a 0,975 se ganan ~3 s, siempre >= un escalon de 2 s del diente de sierra */
@@ -598,7 +616,8 @@ static void ts_feed(const short *p, int n, double pts) {
 #ifdef HOME_DEMO
             dlog("audio: estirar %s (colchon %.1f s: anillo %d blq, cola %d seg %.1f s, publicados %.1f s; %u ms en el estado anterior%s)", want == 0 ? "NO (1x)" : lvl_name(want), c, full_blocks(), sq_count, (double)sq_dur, (double)net_ahead_s, ts_on_t ? (unsigned)ticks_to_millisecs(now - ts_on_t) : 0, rec_cool && now < rec_cool ? ", recupero en pausa 120 s" : "");
 #endif
-            if (want == 3 && lvl != 3) { rec_t0 = now; rec_c0 = c; rec_c0_ok = 0; }
+            if (want == 3 && lvl != 3) { rec_t0 = now; rec_c0 = c; rec_c0_ok = 0; rec_strong = c < CUSH_STRONG_ON; }
+            if (want != 3) rec_strong = 0;
             ts_lvl = want; ts_on_t = now;
         }
     }
@@ -812,6 +831,7 @@ static CURL *hc = NULL;
 static char hc_eb[CURL_ERROR_SIZE];
 static volatile u64 hc_dl = 0;
 #define HEDGE_TMO_MS 1500L
+#define HEDGE_PRIO 50   /* r23: por debajo del video (52): el handshake TLS de la 2da conexion (CPU) no le saca tiempo al decodificador ni a la UI (Ronda 26 nota 2: hueco de video de 317 ms, bucle 300 ms en el rescate) */
 static int hedge_n = 0, hedge_won = 0;
 /* r22: la segunda conexion corre en su propio hilo (th_hedge): en la Wii (y en Dolphin) curl queda bloqueado dentro del socket de un
    pedido colgado hasta que el vigilante lo corta (r22-H1 con curl multi en el mismo hilo: la segunda conexion nunca llego a salir),
@@ -898,7 +918,7 @@ static int fetch_list_h(const char *lurl, const char *rurl, mem_t *m, long tmo_m
     }
     if (hc && th_hedge == LWP_THREAD_NULL) {
         hg_quit = 0; hg_state = 0;
-        if (LWP_CreateThread(&th_hedge, hedge_body, NULL, NULL, 128 * 1024, 71) < 0) th_hedge = LWP_THREAD_NULL;
+        if (LWP_CreateThread(&th_hedge, hedge_body, NULL, NULL, 128 * 1024, HEDGE_PRIO) < 0) th_hedge = LWP_THREAD_NULL;
     }
     if (!hc || th_hedge == LWP_THREAD_NULL || hg_state != 0) return fetch_x(lurl, m, 2 * 1024 * 1024, tmo_ms, 2);   /* la segunda todavia ocupada: como antes */
     snprintf(hg_url, sizeof hg_url, "%s", rurl);
@@ -1203,7 +1223,7 @@ static void *net_thread_body(void *arg) {
         {   /* r22: reintento que, si tambien se colgara, dejaria menos de 1,5 s de audio: lista doble (ver fetch_list_h) */
             long ltmo = list_tmo_live(), ams = has_audio ? (long)(full_blocks() * (BLKFR * 1000L / 48000)) : 99999L;
             if (!vod_mode && fails > 0 && has_audio && voice_on && ams < ltmo + 1500) {
-                long hms = ams / 4; if (hms < 250) hms = 250; if (hms > 800) hms = 800;
+                long hms = ams / 6; if (hms < 250) hms = 250; if (hms > 500) hms = 500;   /* r23: antes ams/4 (250-800): con 2 s de audio la segunda conexion salia a ~500-630 ms y el rescate dejaba ~1,3 s */
                 lok = fetch_list_h(lurl, url, &m, ltmo, hms);
             } else lok = fetch_list(lurl, &m);
         }
