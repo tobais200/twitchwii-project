@@ -80,15 +80,20 @@ static volatile int paused = 0, gen = 0, burst = 0;
    El tiron de ~0,8 s al cerrar venia del decodificador frenado sin consumidor (ver store_frame en tvplayer.c), no de esta prioridad:
    queda en 58 (el video no se ve mientras el selector esta abierto). -DEMO_PRIO_VIDEO=N para probar otro valor. */
 #define PRIO_IDLE 30
+/* r23 (Ronda 26 nota 1): con 58 (por encima del video, 52) el decodificador se quedaba sin CPU mientras bajaban/decodificaban los emotes y el
+   control de r22 (> 1 s de atraso) llegaba tarde: con 50 emotes frios al cerrar quedaban cuadros hasta 5-6 s atrasados, hueco de ~0,3-0,7 s y 50
+   descartes, y la pagina tardaba 6,3-7,5 s por las pausas del control. Ahora las descargas y decodificaciones de emotes van SIEMPRE por debajo del
+   video (48) mientras hay video: el decodificador nunca espera por ellos y la pagina carga con la CPU que sobra (Dolphin con reloj 0,8x: pagina
+   6313 -> 3937 ms, atraso 0, 0 descartes al cerrar). */
 #ifndef EMO_PRIO_VIDEO
-#define EMO_PRIO_VIDEO 58
+#define EMO_PRIO_VIDEO 48
 #endif
 /* r22 (Ronda 25 nota 3): con 50 emotes frios y video en vivo, las descargas a 58 dejaban al decodificador (52) sin CPU: se atrasaba hasta
    7 s y al cerrar el selector habia un hueco de 717 ms y 62 cuadros descartados (con 33 emotes no pasaba). Ahora, si el video va
    atrasado mas de 1 s, las descargas bajan por debajo del video (EMO_PRIO_LAG) y los hilos extra no toman emotes nuevos, hasta que
    el atraso baja de 0,4 s. Se reevalua en cada vuelta del hilo y en cada cuadro de la UI (thumbs_frame). */
 #ifndef EMO_PRIO_LAG
-#define EMO_PRIO_LAG 48
+#define EMO_PRIO_LAG 44
 #endif
 static volatile int vlag = 0; static u32 vlag_n = 0, vlag_ms_max = 0; static u64 vlag_t0 = 0, vlag_cool = 0;
 static int burst_prio(void) {

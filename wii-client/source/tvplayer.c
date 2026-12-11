@@ -2045,6 +2045,10 @@ const tv_pic_t *tp_picture(void) {
     u64 now0 = gettime();
     if (last_pic_call && ticks_to_millisecs(now0 - last_pic_call) > 1000) { last_show_t = now0; last_clk_move = now0; }   /* volvemos de un menu */
 #ifdef HOME_DEMO
+    /* r23 (Ronda 26 nota 5): el tiempo que un menu tapa el video no es un hueco ni una PARADA: se mide desde que se vuelve a pedir el cuadro */
+    if (last_pic_call && ticks_to_millisecs(now0 - last_pic_call) > 300) ps_last_show = now0;
+#endif
+#ifdef HOME_DEMO
     if (ps_reset_req) {
         ps_reset_req = 0; ps_last_show = 0; ps_last_call = 0;
         ps_disc = ps_shown = ps_gap100 = ps_gap200 = ps_gapmax = ps_late100 = ps_latemax = ps_call50 = ps_callmax = 0; ps_starve = 0;
@@ -2057,16 +2061,16 @@ const tv_pic_t *tp_picture(void) {
 #endif
 #ifdef HOME_DEMO
     {   /* diagnostico (solo pruebas): video sin mostrar cuadros > 800 ms con el estado de cada hilo */
-        static u64 st0 = 0; static int stn = 0;
+        static u64 st0 = 0; static int stn = 0; static u32 st_since = 0;
         u32 since = ticks_to_millisecs(now0 - (ps_last_show ? ps_last_show : now0));
         if (pstate == TP_PLAYING && !paused && has_video && since > 800 && !st0) {
             int nr = 0, k; char lst[200] = ""; double clk = clock;
             for (k = 0; k < NPIC; k++) if (pic_state[k] == P_READY) { nr++; if (strlen(lst) < 150) snprintf(lst + strlen(lst), sizeof lst - strlen(lst), " %.2f", pics[k].pts - clk); }
-            st0 = now0; stn++;
+            st0 = now0; st_since = since; stn++;
             dlog("PARADA #%d video sin cuadros %u ms: reloj %.2f valido %d (edad %u ms) | listos %d [dpts-reloj:%s] cur %.2f | vq %d sq %d (%d B) audio %d starved %d | hilos dmx=%s net=%s vid=%s | decod %d desc %d",
                  stn, since, clk, valid, (unsigned)ticks_to_millisecs(now0 - clk_t0), nr, lst, cur_pic >= 0 ? pics[cur_pic].pts - clk : 0.0, vq_count(), sq_count, sq_bytes, full_blocks(), starved, dbg_dmx, dbg_net, dbg_vid, nframes, ndropped);
         } else if (st0 && since < 300) {
-            dlog("PARADA #%d fin tras %u ms | vq %d sq %d audio %d | dmx=%s net=%s vid=%s | decod %d desc %d", stn, (unsigned)ticks_to_millisecs(now0 - st0) + 800, vq_count(), sq_count, full_blocks(), dbg_dmx, dbg_net, dbg_vid, nframes, ndropped);
+            dlog("PARADA #%d fin tras %u ms | vq %d sq %d audio %d | dmx=%s net=%s vid=%s | decod %d desc %d", stn, (unsigned)(st_since + ticks_to_millisecs(now0 - st0)), vq_count(), sq_count, full_blocks(), dbg_dmx, dbg_net, dbg_vid, nframes, ndropped);
             st0 = 0;
         }
     }
