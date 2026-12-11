@@ -491,7 +491,7 @@ static int ts_n = 0, ts_mid_at = 0, ts_active = 0;
 static double ts_pts0 = 0, ts_frac = 0;
 static float ts_tempo = 1.0f;
 static int ts_lvl = 0; static u64 ts_on_t = 0, ts_ad_t0 = 0;   /* r22: 0 = 1x, 1 = anuncio 0,92, 2 = anuncio 0,88, 3 = recupero 0,975 */
-static u64 rec_t0 = 0, rec_cool = 0; static double rec_c0 = 0;
+static u64 rec_t0 = 0, rec_cool = 0; static double rec_c0 = 0; static int rec_c0_ok = 0;
 #define ts_on (ts_lvl != 0)
 static float ts_target(void) { return ts_lvl == 1 ? TEMPO_AD : ts_lvl == 2 ? TEMPO_AD_LOW : ts_lvl == 3 ? TEMPO_REC : 1.0f; }
 static int ts_prev_ad = 0;
@@ -567,7 +567,7 @@ static void ts_feed(const short *p, int n, double pts) {
         dlog("audio: estirar %s (fin del anuncio, tempo %.3f, %u ms en el estado) | colchon %.1f s", want ? "recupero 0.975" : "NO (1x)", ts_tempo, (unsigned)ticks_to_millisecs(now - ts_on_t), c0);
 #endif
         ts_lvl = want; ts_on_t = now;
-        if (want == 3) { if (ts_tempo < TEMPO_REC) ts_tempo = TEMPO_REC; rec_t0 = now; rec_c0 = c0; }
+        if (want == 3) { if (ts_tempo < TEMPO_REC) ts_tempo = TEMPO_REC; rec_t0 = now; rec_c0 = c0; rec_c0_ok = 0; }
         else ts_flush();
         lvl = want;
     } else {
@@ -587,7 +587,8 @@ static void ts_feed(const short *p, int n, double pts) {
             if (want == 0 && c < CUSH_REC_ON && (!rec_cool || now > rec_cool)) want = 3;
             else if (want == 3) {
                 if (c >= CUSH_REC_OFF) want = 0;
-                else if (rec_t0 && ticks_to_millisecs(now - rec_t0) > 90000) {
+                else if (rec_t0 && !rec_c0_ok && ticks_to_millisecs(now - rec_t0) > 8000) { rec_c0 = c; rec_c0_ok = 1; }   /* r22: la base es el minimo movil (a los 8 s ya esta lleno), no el valor instantaneo del borde (el diente de sierra de 2 s hacia que una subida real pareciera no subir: r22-S1b) */
+                else if (rec_t0 && rec_c0_ok && ticks_to_millisecs(now - rec_t0) > 120000) {   /* 120 s: a 0,975 se ganan ~3 s, siempre >= un escalon de 2 s del diente de sierra */
                     if (c < rec_c0 + 0.5) { want = 0; rec_cool = now + millisecs_to_ticks(120000); }
                     else { rec_t0 = now; rec_c0 = c; }   /* sube: seguir */
                 }
@@ -597,7 +598,7 @@ static void ts_feed(const short *p, int n, double pts) {
 #ifdef HOME_DEMO
             dlog("audio: estirar %s (colchon %.1f s: anillo %d blq, cola %d seg %.1f s, publicados %.1f s; %u ms en el estado anterior%s)", want == 0 ? "NO (1x)" : lvl_name(want), c, full_blocks(), sq_count, (double)sq_dur, (double)net_ahead_s, ts_on_t ? (unsigned)ticks_to_millisecs(now - ts_on_t) : 0, rec_cool && now < rec_cool ? ", recupero en pausa 120 s" : "");
 #endif
-            if (want == 3 && lvl != 3) { rec_t0 = now; rec_c0 = c; }
+            if (want == 3 && lvl != 3) { rec_t0 = now; rec_c0 = c; rec_c0_ok = 0; }
             ts_lvl = want; ts_on_t = now;
         }
     }
