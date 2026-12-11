@@ -38,7 +38,7 @@ void auth_screen(void){thumbs_pause(1);ui_set_backdrop(NULL);ui_overlay_enter();
   qr_draw(auth_url());gfx_text_fit(&font_title,282+OX,104,auth_code(),C_ACCENT,310);
 #ifdef WII_TWITCH_AUTH
   wrap(282+OX,150,T("Escaneá el QR, iniciá sesión en Twitch y autorizá. También podés abrir twitch.tv/activate y escribir este código."),300,C_TEXT);
-  wrap(282+OX,240,T("Una sola sesión para chat, Seguidos y video. La app usa los beneficios de tu cuenta (Turbo, suscripciones, VODs para suscriptores)."),300,C_DIM);
+  wrap(282+OX,226,T("Una sola sesión para chat, Seguidos y video, con los beneficios de tu cuenta (Turbo, suscripciones)."),300,C_DIM);
 #else
   wrap(282+OX,150,T("Escaneá, iniciá sesión en Twitch y aprobá. Al finalizar volvé a la Wii: no copies URLs ni códigos."),300,C_TEXT);
   wrap(282+OX,260,T("El relay del desarrollador solo gestiona OAuth. El chat va directo a Twitch."),300,C_DIM);
