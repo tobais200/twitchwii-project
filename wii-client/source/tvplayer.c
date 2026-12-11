@@ -1378,7 +1378,7 @@ static void *net_thread_body(void *arg) {
             /* r24 (Ronda 27 nota 2): tras un cuelgue de la lista quedan 4-5 segmentos por bajar; pedidos seguidos (descifrado TLS + demux a
                prioridad 70-72) dejaban al decodificador sin CPU ~500 ms (hueco de video de 266 ms). Del 2do segmento de la tanda en adelante
                (con >= 1,5 s de audio en el anillo; del 3ro en adelante siempre) se deja respirar 120 ms al video y a la UI antes de cada pedido. */
-            if (!vod_mode && got >= 1 && has_video && has_audio && pstate == TP_PLAYING && (got >= 2 || full_blocks() >= 36)) usleep(120000);
+            if (!vod_mode && got >= 1 && has_video && has_audio && pstate == TP_PLAYING && (got >= 2 || full_blocks() >= 36)) usleep(200000);
             resolve(base, seg_uri[i], segu, sizeof(segu));
             mem_t s;
             u64 ts0 = gettime();
