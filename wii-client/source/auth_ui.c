@@ -31,14 +31,14 @@ void auth_screen(void){thumbs_pause(1);ui_set_backdrop(NULL);ui_overlay_enter();
   gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);gfx_text_c(&font_small,150+OX,240,T("Cuenta conectada"),C_DIM);gfx_text_fit(&font_title,282+OX,104,auth_login(),C_ACCENT,310);
   wrap(282+OX,150,T("Listo. Volvé al directo y pulsá Escribir. Corazón y Suscribirse abren la web oficial del canal en el teléfono."),300,C_TEXT);
 #ifdef WII_TWITCH_AUTH
-  if(auth_session_legacy())wrap(282+OX,240,T("Sesión de una versión anterior: sirve para el chat. Para ver sin anuncios con Turbo o tus suscripciones, pulsá Nuevo QR y autorizá otra vez."),300,C_WARN);
-  else wrap(282+OX,240,T("Los videos se piden con tu cuenta: con Turbo o suscripción al canal no hay anuncios y se abren los VODs para suscriptores."),300,C_DIM);
+  if(auth_session_legacy())wrap(282+OX,240,T("Sesión de una versión anterior: sirve para el chat. Para que el video use los beneficios de tu cuenta, pulsá Nuevo QR y autorizá otra vez."),300,C_WARN);
+  else wrap(282+OX,240,T("Los videos se piden con tu cuenta: la app usa los beneficios de tu cuenta, como Turbo, suscripciones y VODs para suscriptores."),300,C_DIM);
 #endif
  }else if(auth_url()[0]){
   qr_draw(auth_url());gfx_text_fit(&font_title,282+OX,104,auth_code(),C_ACCENT,310);
 #ifdef WII_TWITCH_AUTH
   wrap(282+OX,150,T("Escaneá el QR, iniciá sesión en Twitch y autorizá. También podés abrir twitch.tv/activate y escribir este código."),300,C_TEXT);
-  wrap(282+OX,240,T("Una sola sesión para chat, Seguidos y video: con Turbo o suscripción, sin anuncios y con VODs para suscriptores."),300,C_DIM);
+  wrap(282+OX,240,T("Una sola sesión para chat, Seguidos y video. La app usa los beneficios de tu cuenta (Turbo, suscripciones, VODs para suscriptores)."),300,C_DIM);
 #else
   wrap(282+OX,150,T("Escaneá, iniciá sesión en Twitch y aprobá. Al finalizar volvé a la Wii: no copies URLs ni códigos."),300,C_TEXT);
   wrap(282+OX,260,T("El relay del desarrollador solo gestiona OAuth. El chat va directo a Twitch."),300,C_DIM);

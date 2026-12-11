@@ -190,7 +190,8 @@ static int renew(void){char b[8192]="";reply*r=calloc(1,sizeof(*r));if(!r)return
  long c=ok?request(url,b,0,r):0;memset(b,0,sizeof(b));ok=c==200&&tokens(r->data,1);
  char why[96]="";if(c==400)field(r->data,"message",why,sizeof(why));
  if(c==400&&strstr(why,"client secret")){refresh[0]=0;no_expiry=1;persist_tokens();snprintf(info,sizeof(info),T("Twitch no renueva esta sesión; se usa hasta que la revoques"));}
- else if(c==400||c==401){auth_logout();snprintf(info,sizeof(info),T("Sesión vencida/revocada: autorizá otra vez"));}else if(!ok)snprintf(info,sizeof(info),T("No se pudo renovar OAuth (HTTP %ld)"),c);memset(r,0,sizeof(*r));free(r);return ok;
+ else if(c==400||c==401){auth_logout();snprintf(info,sizeof(info),T("Sesión vencida/revocada: autorizá otra vez"));}else if(!ok)snprintf(info,sizeof(info),T("No se pudo renovar OAuth (HTTP %ld)"),c);
+ memset(r,0,sizeof(*r));free(r);return ok;
 }
 int auth_refresh_now(void){if(!auth_has_session())return 0;ready=0;checked=retry_after=0;if(no_expiry)return auth_ensure();   /* sin refresh: solo se vuelve a validar */
  return renew()&&auth_ensure();}

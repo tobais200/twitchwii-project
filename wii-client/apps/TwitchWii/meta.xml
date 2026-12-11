@@ -2,16 +2,16 @@
 <app version="1">
   <name>TwitchWii</name>
   <coder>tobais200</coder>
-  <version>1.6</version>
-  <release_date>20261209</release_date>
+  <version>1.7</version>
+  <release_date>20261211</release_date>
   <short_description>Unofficial Twitch client for the Wii (requires IOS58)</short_description>
   <long_description>Watch Twitch live streams and videos on your Wii. Browse a live home grid and a category catalog, search for channels, open a channel page, play recent VODs, watch a channel's most popular clips, and use live chat (read anonymously, or write when signed in). An active channel poll is shown at the top of the chat with live results (read-only). Use the D-Pad to pick an option and A to open a QR code and vote on twitch.tv from your phone; the Wii does not vote.
 
-Sign in with a QR code (Twitch Device Code Grant). The session is saved on SD, or on USB if no SD is present, and can be refreshed or signed out from Settings. Follow and Subscribe open a QR code to the official Twitch page on your phone; the Wii does not make payments or change follows by itself. VODs start from the beginning; seek with the progress bar or skip 10 seconds back/forward with 1/2. The playback position is not remembered (no resume). Past broadcasts (VODs) show their original live chat as a replay synced to the playback position (+ toggles it; clips have no chat). 4:3 and 16:9 are supported.
+Sign in with a QR code at twitch.tv/activate. One sign-in is used for chat, followed channels and video, so the app uses your account benefits (Turbo, channel subscriptions, subscriber-only VODs). The session is saved on SD, or on USB if no SD is present, and can be refreshed or signed out from Settings. Follow and Subscribe open a QR code to the official Twitch page on your phone; the Wii does not make payments or change follows by itself. VODs start from the beginning; seek with the progress bar or skip 10 seconds back/forward with 1/2. The playback position is not remembered (no resume). Past broadcasts (VODs) show their original live chat as a replay synced to the playback position (+ toggles it; clips have no chat). 4:3 and 16:9 are supported.
 
 The interface is available in English, Spanish, French, German, Italian, Dutch, Portuguese (Brazil), Japanese, Simplified and Traditional Chinese, and Korean. It is picked from the console language and can be changed in Settings; the choice is saved on SD or USB.
 
-The Wii talks to Twitch over HTTPS for thumbnails, avatars, box art, banners, public VODs, and chat.
+The Wii talks to Twitch over HTTPS for thumbnails, avatars, box art, banners, VODs, and chat.
 
 Requires IOS58. It is part of System Menu 4.3 and is also on the Wii U (vWii) and the Wii mini; the Homebrew Channel starts the app on IOS58. Wii mini users: IOS58 must be present (do not replace it with a regular Wii IOS). Works on Wii, on Wii U in Wii mode (the picture is set to 16:9 on the Wii U; the GamePad mirrors the TV, but its buttons only work in a Wii VC inject) and on Wii mini (no SD card: settings and session are saved on USB; in the channel (WAD) version they are saved in the Wii internal memory when there is no SD card or USB drive, so the only USB port can be used for the network adapter; network only with a USB LAN adapter, enabled once with Ethernet Enabler, otherwise the app says there is no network connection).
 
