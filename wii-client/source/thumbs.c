@@ -82,27 +82,30 @@ static volatile int paused = 0, gen = 0, burst = 0;
 #define PRIO_IDLE 30
 /* r23 (Ronda 26 nota 1): con 58 (por encima del video, 52) el decodificador se quedaba sin CPU mientras bajaban/decodificaban los emotes y el
    control de r22 (> 1 s de atraso) llegaba tarde: con 50 emotes frios al cerrar quedaban cuadros hasta 5-6 s atrasados, hueco de ~0,3-0,7 s y 50
-   descartes, y la pagina tardaba 6,3-7,5 s por las pausas del control. Ahora las descargas y decodificaciones de emotes van SIEMPRE por debajo del
-   video (48) mientras hay video: el decodificador nunca espera por ellos y la pagina carga con la CPU que sobra (Dolphin con reloj 0,8x: pagina
-   6313 -> 3937 ms, atraso 0, 0 descartes al cerrar). */
+   descartes, y las pausas del control hacian la pagina lenta (6,3-7,5 s). Dejarlos siempre por debajo del video (48) arregla el cierre pero la
+   pagina tarda 5,7 s en una caja sin carga (3,4 s a 58). Ahora: 58 mientras el decodificador va al dia, y apenas se atrasa (> EMO_LAG_ON ms
+   respecto del reloj de audio; en estado normal va por delante) las descargas y decodificaciones bajan por debajo del video (EMO_PRIO_LAG)
+   hasta que el atraso vuelve a < EMO_LAG_OFF. El atraso queda acotado a ~0,3 s en vez de crecer hasta 1,4-6 s. Se reevalua en cada vuelta de
+   los hilos y en cada cuadro de la UI (thumbs_frame). */
 #ifndef EMO_PRIO_VIDEO
-#define EMO_PRIO_VIDEO 48
+#define EMO_PRIO_VIDEO 58
 #endif
-/* r22 (Ronda 25 nota 3): con 50 emotes frios y video en vivo, las descargas a 58 dejaban al decodificador (52) sin CPU: se atrasaba hasta
-   7 s y al cerrar el selector habia un hueco de 717 ms y 62 cuadros descartados (con 33 emotes no pasaba). Ahora, si el video va
-   atrasado mas de 1 s, las descargas bajan por debajo del video (EMO_PRIO_LAG) y los hilos extra no toman emotes nuevos, hasta que
-   el atraso baja de 0,4 s. Se reevalua en cada vuelta del hilo y en cada cuadro de la UI (thumbs_frame). */
 #ifndef EMO_PRIO_LAG
 #define EMO_PRIO_LAG 44
 #endif
-static volatile int vlag = 0; static u32 vlag_n = 0, vlag_ms_max = 0; static u64 vlag_t0 = 0, vlag_cool = 0;
+#ifndef EMO_LAG_ON
+#define EMO_LAG_ON 250
+#endif
+#ifndef EMO_LAG_OFF
+#define EMO_LAG_OFF 100
+#endif
+static volatile int vlag = 0; static u32 vlag_n = 0, vlag_ms_max = 0;
 static int burst_prio(void) {
     if (!(tp_state() == TP_PLAYING && tp_has_video())) { vlag = 0; return 58; }
     int l = tp_video_lag_ms();
     if ((u32)l > vlag_ms_max) vlag_ms_max = l;
-    u64 now = gettime();
-    if (vlag) { if (l < 400 || ticks_to_millisecs(now - vlag_t0) > 2000) { vlag = 0; vlag_cool = now + millisecs_to_ticks(1500); } }   /* tope de 2 s por tanda y 1,5 s de descanso: la pagina nunca va a menos de ~57% de la velocidad */
-    else if (l > 1000 && now >= vlag_cool) { vlag = 1; vlag_n++; vlag_t0 = now; }
+    if (vlag) { if (l < EMO_LAG_OFF) vlag = 0; }
+    else if (l > EMO_LAG_ON) { vlag = 1; vlag_n++; }
     return vlag ? EMO_PRIO_LAG : EMO_PRIO_VIDEO;
 }
 static u32 tick = 0, seqn = 0;
@@ -562,7 +565,7 @@ static void *thread(void *a) {
             if (s->state != S_WANT) continue;
             if (paused && !(s->emote && (w->id == 0 || s->emote == 2))) continue;   /* durante el video solo emotes (los del selector, en paralelo) */
             if (s->emote == 1 && w->id != 0 && !paused) continue;   /* emotes del chat: siempre en un solo hilo */
-            if (w->id >= NWORK_BASE && (s->emote != 2 || !burst || !net_ok_once || vlag)) continue;   /* r22: ni con el video atrasado */   /* v1.6: los hilos extra solo bajan emotes del selector */
+            if (w->id >= NWORK_BASE && (s->emote != 2 || !burst || !net_ok_once)) continue;   /* v1.6: los hilos extra solo bajan emotes del selector */
             if (pick < 0 || s->used > slots[pick].used || (s->used == slots[pick].used && s->seq < slots[pick].seq)) pick = i;
         }
         if (pick >= 0) {
