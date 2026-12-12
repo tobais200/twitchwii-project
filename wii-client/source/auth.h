@@ -14,7 +14,12 @@ const char *auth_code(void);
 int auth_begin(void);
 int auth_begin_app(void);   /* v1.7: login of the TwitchWii app (chat and Seguidos) */
 int auth_flow_app(void);    /* 1 = the screen shows the TwitchWii app login */
-int auth_poll(void);
+int auth_poll(void);        /* blocking; the UI uses auth_begin_bg / auth_tick instead */
+int auth_begin_bg(int app); /* v1.7: start a QR flow on a worker thread (app=1: TwitchWii app login); keeps the current session */
+int auth_tick(void);        /* v1.7: non-blocking; collects the worker result and polls. 1 = account ready, -1 = failed/expired */
+int auth_busy(void);        /* 1 while the QR is being requested */
+int auth_verifying(void);   /* 1 while the new account is being checked */
+void auth_cancel(void);     /* cut any request in flight (leaving the screen) */
 int auth_import_callback(const char *url);
 int auth_import_file(void);
 int auth_ensure(void);

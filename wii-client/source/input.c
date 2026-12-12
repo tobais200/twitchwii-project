@@ -17,7 +17,7 @@ static int keyq[64], kq_head = 0, kq_tail = 0;
 static u32 inj_btn = 0;
 static u32 flush_held = 0;
 static int rep_cnt = 0;
-static u32 rep_btn = 0;
+static u32 rep_btn = 0, rep_fired = 0;
 static u64 rep_t0 = 0, rep_last = 0;
 in_ptr_t in_ptr = { 320, 240, 0, 0, 0, 0 };
 static float vx = 320, vy = 240;
@@ -181,9 +181,10 @@ u32 in_poll(void) {
 
     /* autorepeticion de la cruceta (400 ms, luego cada 90 ms) */
     u32 dirs = held & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT);
+    rep_fired = 0;
     if (dirs != rep_btn) { rep_btn = dirs; rep_t0 = rep_last = now; rep_cnt = 0; }
     else if (dirs && ticks_to_millisecs(now - rep_t0) > 400 && ticks_to_millisecs(now - rep_last) > 90) {
-        d |= dirs; rep_last = now; rep_cnt++;
+        d |= dirs; rep_last = now; rep_cnt++; rep_fired = dirs;
     }
 
     /* puntero: IR del Wiimote, o stick del mando de GameCube / Classic */
@@ -252,6 +253,9 @@ u32 in_poll(void) {
 #endif
     return d;
 }
+
+/* v1.7: las direcciones de la ultima in_poll() que vinieron de la autorepeticion (no de una pulsacion nueva) */
+u32 in_dir_repeat(void) { return rep_fired; }
 
 /* posicion forzada del puntero (pruebas automaticas) */
 void in_set_ptr(int x, int y, int valid) { vx = x; vy = y; in_ptr.x = x; in_ptr.y = y; in_ptr.valid = valid; in_ptr.virt = 1; in_ptr.idle = 0; forced = 1; }

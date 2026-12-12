@@ -16,6 +16,7 @@ typedef struct{int foc,dp,px,py;}nav_t;
 static int nav_step(nav_t*n,u32 d,const int*ids,int cnt){
  if(n->px==-9999){n->px=in_ptr.x;n->py=in_ptr.y;}
  else if(abs(in_ptr.x-n->px)>16||abs(in_ptr.y-n->py)>16){n->dp=0;n->px=in_ptr.x;n->py=in_ptr.y;}
+ d&=~in_dir_repeat();   /* la cruceta mantenida no se repite: cada pulsacion mueve el foco una sola vez */
  if(n->foc>=cnt){n->foc=cnt-1;}
  if(n->foc<0){n->foc=0;}
  if(d&(WPAD_BUTTON_LEFT|WPAD_BUTTON_UP)){n->foc=(n->foc+cnt-1)%cnt;n->dp=1;}
@@ -28,8 +29,8 @@ static int nav_step(nav_t*n,u32 d,const int*ids,int cnt){
 void auth_screen(void){int out=0;nav_t nv={0,0,-9999,0};   /* tras Cerrar sesion se muestra el estado, no el aviso de red */
  thumbs_pause(1);ui_set_backdrop(NULL);ui_overlay_enter();
  if(auth_due())auth_ensure();
- if(auth_configured()&&!auth_ready()&&!auth_has_session()&&!auth_url()[0]){gfx_clear(C_BG);ui_panel(20+OX,20,600,440,T("Iniciar sesión"));ui_spinner(120,200,24);gfx_text_c(&font_bold,SCR_W/2,260,T("Preparando QR de autorización..."),C_TEXT);ui_present();if(auth_flow_app())auth_begin_app();else auth_begin();}
- while(SYS_MainLoop()&&!ui_quit){u32 d=in_poll();ui_begin(d);if(d&(WPAD_BUTTON_B|WPAD_BUTTON_HOME))break;auth_poll();
+ if(auth_configured()&&!auth_ready()&&!auth_has_session()&&!auth_url()[0])auth_begin_bg(auth_flow_app());   /* en segundo plano: la pantalla se dibuja y responde mientras tanto */
+ while(SYS_MainLoop()&&!ui_quit){u32 d=in_poll();ui_begin(d);if(d&(WPAD_BUTTON_B|WPAD_BUTTON_HOME))break;auth_tick();
  int app=auth_flow_app();
  enum{NB_NEW,NB_OUT,NB_ALT,NB_REN,NB_BACK,NB_N};int ids[NB_N],nid=0,hit[NB_N]={0},any=0;
  if(auth_configured()){ids[nid++]=NB_NEW;ids[nid++]=NB_OUT;ids[nid++]=NB_ALT;}
@@ -49,11 +50,6 @@ void auth_screen(void){int out=0;nav_t nv={0,0,-9999,0};   /* tras Cerrar sesion
   gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);gfx_text_fit(&font_title,270+OX,105,T("Sin configurar"),C_WARN,326);
   wrap(270+OX,150,T("Versión sin configurar por el desarrollador. El desarrollador debe completar la configuración de login y recompilar. No tenes que crear una app ni ingresar IDs."),315,C_TEXT);
   wrap(44+OX,290,T("Este paquete de prueba tiene las constantes de publicación vacías. No se puede inventar un QR de autorización válido."),550,C_DIM);
- }else if(auth_ready()){
-  gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);gfx_text_c(&font_small,150+OX,240,T("Cuenta conectada"),C_DIM);gfx_text_fit(&font_title,282+OX,104,auth_login(),C_ACCENT,310);
-  wrap(282+OX,150,T("Listo. Volvé al directo y pulsá Escribir. Corazón y Suscribirse abren la web oficial del canal en el teléfono."),300,C_TEXT);
-  if(auth_session_legacy())wrap(282+OX,240,T("Login de la app TwitchWii: chat y Seguidos. Para que el video use los beneficios de tu cuenta, pulsá QR de TV."),300,C_WARN);
-  else wrap(282+OX,240,T("Los videos se piden con tu cuenta: la app usa los beneficios de tu cuenta, como Turbo, suscripciones y VODs para suscriptores."),300,C_DIM);
  }else if(auth_url()[0]){
   qr_draw(auth_url());gfx_text_fit(&font_title,282+OX,104,auth_code(),C_ACCENT,310);
   if(app){
@@ -63,7 +59,14 @@ void auth_screen(void){int out=0;nav_t nv={0,0,-9999,0};   /* tras Cerrar sesion
    wrap(282+OX,150,T("Escaneá el QR, iniciá sesión en Twitch y autorizá. También podés abrir twitch.tv/activate y escribir este código."),300,C_TEXT);
    wrap(282+OX,226,T("Una sola sesión para chat, Seguidos y video, con los beneficios de tu cuenta (Turbo, suscripciones)."),300,C_DIM);
   }
-  gfx_text_fit(&font_small,42+OX,310,auth_url(),C_DIM,556);
+  gfx_text_fit(&font_small,42+OX,310,auth_url(),C_DIM,556);   /* v1.7: un QR nuevo se ve aunque ya haya una sesion (sigue activa hasta autorizar) */
+ }else if(auth_busy()){ui_spinner(SCR_W/2,180,24);gfx_text_c(&font_bold,SCR_W/2,240,T("Preparando QR de autorización..."),C_TEXT);
+ }else if(auth_verifying()){ui_spinner(SCR_W/2,180,24);gfx_text_c(&font_bold,SCR_W/2,240,T("Token recibido; verificando cuenta..."),C_TEXT);
+ }else if(auth_ready()){
+  gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);gfx_text_c(&font_small,150+OX,240,T("Cuenta conectada"),C_DIM);gfx_text_fit(&font_title,282+OX,104,auth_login(),C_ACCENT,310);
+  wrap(282+OX,150,T("Listo. Volvé al directo y pulsá Escribir. Corazón y Suscribirse abren la web oficial del canal en el teléfono."),300,C_TEXT);
+  if(auth_session_legacy())wrap(282+OX,240,T("Login de la app TwitchWii: chat y Seguidos. Para que el video use los beneficios de tu cuenta, pulsá QR de TV."),300,C_WARN);
+  else wrap(282+OX,240,T("Los videos se piden con tu cuenta: la app usa los beneficios de tu cuenta, como Turbo, suscripciones y VODs para suscriptores."),300,C_DIM);
  }else if(out){gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);wrap(282+OX,145,T("Sesión cerrada. Pulsá Nuevo QR para volver a iniciar sesión."),300,C_TEXT);
  }else{gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);wrap(282+OX,145,T("No se obtuvo un QR. Revisá Internet y pulsá Nuevo QR. Si sigue fallando, contactá al desarrollador."),300,C_TEXT);}
  gfx_rrect(34+OX,332,572,30,8,C_PANEL2,255);gfx_text_fit(&font_small,44+OX,340,auth_status(),C_TEXT,552);
@@ -77,12 +80,13 @@ void auth_screen(void){int out=0;nav_t nv={0,0,-9999,0};   /* tras Cerrar sesion
  for(int i=0;i<NB_N;i++)any|=hit[i];
  if(!any&&(d&WPAD_BUTTON_A)&&fc>=0)hit[fc]=1;   /* A sobre el boton con foco (cruceta) */
  ui_present();
- if(hit[NB_NEW]){out=0;if(app)auth_begin_app();else auth_begin();}
+ if(hit[NB_NEW]){out=0;auth_begin_bg(app);}
  if(hit[NB_OUT]){auth_logout();out=1;}
- if(hit[NB_ALT]){out=0;if(app)auth_begin();else auth_begin_app();}
+ if(hit[NB_ALT]){out=0;auth_begin_bg(!app);}
  if(hit[NB_REN])auth_refresh_now();
  if(hit[NB_BACK])break;
  }
+ auth_cancel();   /* al salir se corta el pedido en curso (el codigo ya pedido sigue valiendo hasta que venza) */
 ui_overlay_leave();}
 /* ---- selector de emotes del teclado del chat ----
  * Con sesion: Helix chat/emotes/global + chat/emotes?broadcaster_id (sin permisos nuevos;

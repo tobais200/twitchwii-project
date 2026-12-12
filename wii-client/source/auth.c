@@ -16,8 +16,10 @@
 #include <mbedtls/md.h>
 #include <mbedtls/base64.h>
 #ifdef AUTH_HOST_TEST
+#include <pthread.h>
 #include "auth_test_shim.h"
 #else
+#include <ogc/lwp.h>
 #include "tv.h"
 #endif
 #include "auth.h"
@@ -45,7 +47,7 @@
 #define USER_URL "http://127.0.0.1:8989/users"
 #endif
 #define TOKEN_MAX 2048
-static int follow_scope,chat_scope,no_expiry,app_flow;static char user_id[32],chan_cache[64],chan_id[32];
+static int follow_scope,chat_scope,no_expiry,want_app,flow_app,verify_pending;static char flow_cid[129];static char user_id[32],chan_cache[64],chan_id[32];
 static char cid[129],relay[384],token[TOKEN_MAX],refresh[TOKEN_MAX],name[64];
 static char info[192]="Sin sesión",link[2048],ucode[80],device[512];
 static time_t expires,checked,pending_until,next_poll,retry_after,last_send;static int storage_failed;static int ready,interval=5;
@@ -94,13 +96,19 @@ static int relay_ok(const char*s){
 #endif
  return !strncmp(s,"https://",8)&&s[8]&&strchr(s+8,'.')!=NULL;
 }
+#ifdef WII_TWITCH_AUTH
+/* client id del QR de TV (el de publicacion); no toca la sesion activa */
+static void default_cid(char*out,size_t n){
+ out[0]=0;if(identifier(DEFAULT_TWITCH_CLIENT_ID))snprintf(out,n,"%s",DEFAULT_TWITCH_CLIENT_ID);
+#if defined(AUTH_MOCK)&&!defined(AUTH_MOCK_REAL_CID)   /* los tests de host usan el id real */
+ snprintf(out,n,"personal-fixture-app");
+#endif
+}
+#endif
 static void config(void){
  cid[0]=relay[0]=0;
 #ifdef WII_TWITCH_AUTH
- if(identifier(DEFAULT_TWITCH_CLIENT_ID))snprintf(cid,sizeof(cid),"%s",DEFAULT_TWITCH_CLIENT_ID);
-#if defined(AUTH_MOCK)&&!defined(AUTH_MOCK_REAL_CID)   /* los tests de host usan el id real */
- snprintf(cid,sizeof(cid),"personal-fixture-app");
-#endif
+ default_cid(cid,sizeof(cid));
 #else
  if(identifier(OAUTH_KICK_CLIENT_ID))snprintf(cid,sizeof(cid),"%s",OAUTH_KICK_CLIENT_ID);
  if(relay_ok(DEFAULT_KICK_RELAY_URL))snprintf(relay,sizeof(relay),"%s",DEFAULT_KICK_RELAY_URL);
@@ -132,7 +140,9 @@ const char *auth_url(void){return link;}
 const char *auth_code(void){return ucode;}
 typedef struct{char data[16384];size_t n;} reply;
 static size_t write_reply(char*p,size_t s,size_t n,void*u){reply*r=u;size_t k=s*n;if(k>=sizeof(r->data)-r->n)return 0;memcpy(r->data+r->n,p,k);r->n+=k;r->data[r->n]=0;return k;}
-static long request(const char *url,const char *body,int bearer,reply*r){
+/* v1.7: *cancel (si no es NULL) corta el pedido en curso; lo mira curl en cada paso de progreso */
+static int cancel_cb(void*u,curl_off_t a,curl_off_t b,curl_off_t c,curl_off_t d){(void)a;(void)b;(void)c;(void)d;return *(const volatile int*)u?1:0;}
+static long request_c(const char *url,const char *body,int bearer,reply*r,const volatile int*cancel){
  memset(r,0,sizeof(*r));if(!sh_net_ready())return 0;CURL*c=curl_easy_init();if(!c)return 0;char err[CURL_ERROR_SIZE],authorization[TOKEN_MAX+32],client[160];sh_curl_common(c,err);
  curl_easy_setopt(c,CURLOPT_URL,url);curl_easy_setopt(c,CURLOPT_FOLLOWLOCATION,0L);
 #ifdef AUTH_MOCK
@@ -142,6 +152,7 @@ static long request(const char *url,const char *body,int bearer,reply*r){
 #endif
  curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,5L);curl_easy_setopt(c,CURLOPT_TIMEOUT,10L);curl_easy_setopt(c,CURLOPT_NOSIGNAL,1L);
  curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,write_reply);curl_easy_setopt(c,CURLOPT_WRITEDATA,r);
+ if(cancel){curl_easy_setopt(c,CURLOPT_NOPROGRESS,0L);curl_easy_setopt(c,CURLOPT_XFERINFOFUNCTION,cancel_cb);curl_easy_setopt(c,CURLOPT_XFERINFODATA,(void*)cancel);}
  struct curl_slist*h=NULL;h=curl_slist_append(h,"Accept: application/json");
  if(body){curl_easy_setopt(c,CURLOPT_POSTFIELDS,body);h=curl_slist_append(h,"Content-Type: application/x-www-form-urlencoded");}
  if(bearer){snprintf(authorization,sizeof(authorization),"Authorization: %s %s",bearer==2?"OAuth":"Bearer",token);h=curl_slist_append(h,authorization);
@@ -150,6 +161,48 @@ static long request(const char *url,const char *body,int bearer,reply*r){
 #endif
 }
  curl_easy_setopt(c,CURLOPT_HTTPHEADER,h);CURLcode rc=curl_easy_perform(c);long code=0;curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&code);curl_slist_free_all(h);curl_easy_cleanup(c);memset(authorization,0,sizeof(authorization));return rc==CURLE_OK?code:0;
+}
+static long request(const char *url,const char *body,int bearer,reply*r){return request_c(url,body,bearer,r,NULL);}
+/* ---- v1.7: los pedidos de la pantalla de login van en un hilo propio ----
+ * La UI llama auth_begin_bg / auth_tick y nunca espera a la red (antes: ~12 s congelada al abrir y ~1,5 s cada 5 s,
+ * con botones perdidos). jb_gen sube cada vez que el pedido en vuelo deja de valer (nuevo QR, cerrar sesion, salir):
+ * el hilo se corta (jb_cancel, curl lo mira en cada paso) y su resultado se descarta sin esperarlo. */
+enum{JK_BEGIN=1,JK_POLL};
+typedef struct{int kind,gen;char url[128],body[2048];}jreq_t;
+static jreq_t nq;static int nq_set;   /* siguiente pedido, si todavia corre un hilo viejo */
+static struct{int kind,gen;long http;char url[128],body[2048];reply r;}job;
+static volatile int jb_done=1,jb_cancel;static int jb_gen,live_kind,th_have,jb_nothread;
+#ifdef AUTH_HOST_TEST
+static pthread_t jb_th;
+#else
+static lwp_t jb_th=LWP_THREAD_NULL;
+#endif
+static void *jb_main(void*a){(void)a;job.http=request_c(job.url,job.body,0,&job.r,&jb_cancel);jb_done=1;return NULL;}
+static int th_create(void){
+#ifdef AUTH_HOST_TEST
+ return pthread_create(&jb_th,NULL,jb_main,NULL)==0;
+#else
+ return LWP_CreateThread(&jb_th,jb_main,NULL,NULL,128*1024,48)>=0;
+#endif
+}
+static void job_reap(void){   /* solo con el hilo ya terminado: no espera */
+ if(!th_have)return;
+#ifdef AUTH_HOST_TEST
+ if(!jb_nothread)pthread_join(jb_th,NULL);
+#else
+ if(!jb_nothread){LWP_JoinThread(jb_th,NULL);jb_th=LWP_THREAD_NULL;}
+#endif
+ jb_nothread=0;th_have=0;
+}
+static void job_abort(void){jb_gen++;jb_cancel=1;nq_set=0;live_kind=0;if(th_have&&jb_done){job_reap();job.kind=0;}}
+static void job_pump(void){   /* lanza el pedido en cola cuando no queda hilo */
+ if(th_have||!nq_set)return;
+ nq_set=0;job.kind=nq.kind;job.gen=nq.gen;job.http=0;snprintf(job.url,sizeof(job.url),"%s",nq.url);snprintf(job.body,sizeof(job.body),"%s",nq.body);memset(&job.r,0,sizeof(job.r));
+ memset(nq.body,0,sizeof(nq.body));jb_cancel=0;jb_done=0;th_have=1;jb_nothread=0;
+ if(!th_create()){jb_nothread=1;job.http=request_c(job.url,job.body,0,&job.r,NULL);jb_done=1;}   /* sin hilo: se hace aca mismo */
+}
+static void job_submit(int kind,const char*url,const char*body){
+ job_abort();nq.kind=kind;nq.gen=jb_gen;snprintf(nq.url,sizeof(nq.url),"%s",url);snprintf(nq.body,sizeof(nq.body),"%s",body);nq_set=1;live_kind=kind;job_pump();
 }
 /* Form builder refuses truncation, and percent-encodes every value. */
 static int pair(char *b,size_t cap,const char*k,const char*v){char*e=curl_easy_escape(NULL,v,0);if(!e)return 0;size_t need=strlen(b)+strlen(k)+strlen(e)+3;if(need>cap){curl_free(e);return 0;}strcat(b,b[0]?"&":"");strcat(b,k);strcat(b,"=");strcat(b,e);curl_free(e);return 1;}
@@ -166,7 +219,11 @@ static int scopes_ok(const char*json,const char*key){
 #endif
 }
 static int persist_tokens(void){size_t cap=1024+2*TOKEN_MAX;char*b=malloc(cap);if(!b)return 0;int n=snprintf(b,cap,"client_id=%s\nissuer=%s\naccess_token=%s\nrefresh_token=%s\nexpires=%lld\nlogin=%s\nuser_id=%s\nno_expiry=%d\n",cid,relay,token,refresh,(long long)expires,name,user_id,no_expiry);int ok=n>0&&(size_t)n<cap&&atom("oauth-tokens.txt",b,n);if(ok)snprintf(saved_login,sizeof(saved_login),"%s",name);memset(b,0,cap);free(b);return ok;}
-void auth_logout(void){follow_scope=chat_scope=no_expiry=0;chan_cache[0]=chan_id[0]=0;user_id[0]=0;flow_active=0;poll_at_ms=0;ready=0;memset(token,0,sizeof(token));memset(refresh,0,sizeof(refresh));memset(device,0,sizeof(device));name[0]=link[0]=ucode[0]=0;expires=checked=pending_until=next_poll=retry_after=last_send=0;saved_login[0]=0;erasefile("oauth-tokens.txt");erasefile("oauth-pending.txt");erasefile("oauth-callback.txt");erasefile("oauth-url.txt");snprintf(info,sizeof(info),T("Sesión cerrada en esta SD"));}
+void auth_logout(void){job_abort();verify_pending=0;follow_scope=chat_scope=no_expiry=0;chan_cache[0]=chan_id[0]=0;user_id[0]=0;flow_active=0;poll_at_ms=0;ready=0;memset(token,0,sizeof(token));memset(refresh,0,sizeof(refresh));memset(device,0,sizeof(device));name[0]=link[0]=ucode[0]=0;expires=checked=pending_until=next_poll=retry_after=last_send=0;saved_login[0]=0;erasefile("oauth-tokens.txt");erasefile("oauth-pending.txt");erasefile("oauth-callback.txt");erasefile("oauth-url.txt");snprintf(info,sizeof(info),T("Sesión cerrada en esta SD"));
+#ifdef WII_TWITCH_AUTH
+ config();   /* sin sesion el client id vuelve al del QR de TV */
+#endif
+}
 static int tokens(const char *json,int is_refresh){
  char nt[TOKEN_MAX],nr[TOKEN_MAX];field(json,"access_token",nt,sizeof(nt));field(json,"refresh_token",nr,sizeof(nr));long life=numeric_field(json,"expires_in");
  /* al renovar, si el proveedor no repite refresh_token/scope se conservan los anteriores. */
@@ -230,24 +287,36 @@ again:
  if(c!=200||!auth_message_valid(name)){name[0]=0;if(saved_login[0])snprintf(name,sizeof(name),"%s",saved_login);snprintf(info,sizeof(info),T("No se pudo identificar la cuenta (HTTP %ld)"),c);free(r);return 0;}
  ready=1;retry_after=0;checked=sh_clock_now();if(strcmp(saved_login,name)&&!persist_tokens())storage_failed=1;snprintf(info,sizeof(info),storage_failed?T("Cuenta %s: ERROR SD, tokens solo en RAM"):T("Sesión: %s"),name);free(r);return 1;
 }
-static int begin_flow(int app){config();if(!auth_configured()){snprintf(info,sizeof(info),T("Versión sin configurar por el desarrollador"));return 0;}auth_logout();char b[1024]="";
+/* ---- login por codigo de dispositivo ----
+ * begin_prepare / begin_apply y poll_prepare / poll_apply se comparten entre la version bloqueante (auth_begin, auth_poll:
+ * pruebas de host y usos fuera de la UI) y la de segundo plano (auth_begin_bg + auth_tick: la UI nunca espera a la red).
+ * El hilo solo hace el pedido HTTP sobre 'job'; todo el estado de la sesion lo toca unicamente el hilo que llama.
+ * v1.7: pedir un QR NUNCA cierra la sesion activa: el flujo nuevo tiene su propio client id (flow_cid) y solo
+ * reemplaza la sesion cuando Twitch entrega el token (poll_apply). */
+static int begin_prepare(int app,char*url,size_t usz,char*b,size_t bsz){
+ job_abort();
 #ifdef WII_TWITCH_AUTH
- app_flow=app;if(app)snprintf(cid,sizeof(cid),"%s",OAUTH_TWITCH_LEGACY_CLIENT_ID);
+ char dc[129];default_cid(dc,sizeof(dc));if(!dc[0]){snprintf(info,sizeof(info),T("Versión sin configurar por el desarrollador"));return 0;}
+ snprintf(flow_cid,sizeof(flow_cid),"%s",app?OAUTH_TWITCH_LEGACY_CLIENT_ID:dc);flow_app=want_app=app?1:0;
 #else
- (void)app;
+ config();if(!auth_configured()){snprintf(info,sizeof(info),T("Versión sin configurar por el desarrollador"));return 0;}
+ (void)app;snprintf(flow_cid,sizeof(flow_cid),"%s",cid);
 #endif
- reply*r=calloc(1,sizeof(*r));if(!r)return 0;
+ device[0]=ucode[0]=link[0]=0;flow_active=0;poll_at_ms=0;b[0]=0;
 #ifdef WII_TWITCH_AUTH
- pair(b,sizeof(b),"client_id",cid);pair(b,sizeof(b),"scopes",app?APP_SCOPES:SCOPES);
+ pair(b,bsz,"client_id",flow_cid);pair(b,bsz,"scopes",app?APP_SCOPES:SCOPES);
 #ifdef AUTH_MOCK
- const char*url="http://127.0.0.1:8989/device";
+ snprintf(url,usz,"%s","http://127.0.0.1:8989/device");
 #else
- const char*url="https://id.twitch.tv/oauth2/device";
+ snprintf(url,usz,"%s","https://id.twitch.tv/oauth2/device");
 #endif
 #else
- pair(b,sizeof(b),"client_id",cid);const char*url=kick_endpoint("device");
+ pair(b,bsz,"client_id",flow_cid);snprintf(url,usz,"%s",kick_endpoint("device"));
 #endif
- long c=request(url,b,0,r);field(r->data,"device_code",device,sizeof(device));field(r->data,"user_code",ucode,sizeof(ucode));
+ return 1;
+}
+static int begin_apply(long c,reply*r){
+ field(r->data,"device_code",device,sizeof(device));field(r->data,"user_code",ucode,sizeof(ucode));
 #ifdef WII_TWITCH_AUTH
  field(r->data,"verification_uri",link,sizeof(link));int trusted=!strcmp(link,"https://www.twitch.tv/activate")||!strncmp(link,"https://www.twitch.tv/activate?",sizeof("https://www.twitch.tv/activate?")-1);
 #else
@@ -256,41 +325,94 @@ static int begin_flow(int app){config();if(!auth_configured()){snprintf(info,siz
  long life=(long)jnum(jget(r->data,"expires_in"));interval=(int)jnum(jget(r->data,"interval"));if(interval<5)interval=5;if(interval>120)interval=120;
  int ok=c==200&&safe_value(device,sizeof(device))&&safe_value(ucode,sizeof(ucode))&&trusted&&life>0&&life<=3600;
 #ifdef WII_TWITCH_AUTH
- if(ok){char*e=curl_easy_escape(NULL,ucode,0);if(e){snprintf(link,sizeof(link),"https://www.twitch.tv/activate?%sdevice-code=%s",strcmp(cid,OAUTH_TWITCH_CLIENT_ID)?"public=true&":"",e);curl_free(e);}else ok=0;}
+ if(ok){char*e=curl_easy_escape(NULL,ucode,0);if(e){snprintf(link,sizeof(link),"https://www.twitch.tv/activate?%sdevice-code=%s",strcmp(flow_cid,OAUTH_TWITCH_CLIENT_ID)?"public=true&":"",e);curl_free(e);}else ok=0;}
 #endif
- memset(r,0,sizeof(*r));free(r);if(!ok){device[0]=ucode[0]=link[0]=0;snprintf(info,sizeof(info),T("No se pudo obtener QR (HTTP %ld). Revisá red/configuración del desarrollador"),c);return 0;}
+ if(!ok){device[0]=ucode[0]=link[0]=0;snprintf(info,sizeof(info),T("No se pudo obtener QR (HTTP %ld). Revisá red/configuración del desarrollador"),c);return 0;}
  flow_arm((unsigned)life);poll_at_ms=flow_millis()+(unsigned)interval*1000;snprintf(info,sizeof(info),T("Escaneá y autorizá con TU cuenta; esperando..."));return 1;
 }
+static int begin_flow(int app){char url[128],b[1024];if(!begin_prepare(app,url,sizeof(url),b,sizeof(b)))return 0;
+ reply*r=calloc(1,sizeof(*r));if(!r){device[0]=ucode[0]=link[0]=0;return 0;}
+ long c=request(url,b,0,r);int ok=begin_apply(c,r);memset(r,0,sizeof(*r));free(r);return ok;}
 int auth_begin(void){return begin_flow(0);}
 #ifdef WII_TWITCH_AUTH
 /* v1.7: Twitch for TV QR = auth_begin (video uses the account); TwitchWii app login = auth_begin_app (chat and Seguidos) */
 int auth_begin_app(void){return begin_flow(1);}
-int auth_flow_app(void){return token[0]?auth_session_legacy():app_flow;}
+int auth_flow_app(void){if(device[0]||live_kind==JK_BEGIN)return flow_app;return token[0]?auth_session_legacy():want_app;}
 #endif
-int auth_poll(void){if(!device[0])return 0;if(flow_expired()){device[0]=link[0]=ucode[0]=0;flow_active=0;snprintf(info,sizeof(info),T("Código vencido: pulsá Nuevo QR"));return -1;}if(flow_millis()<poll_at_ms)return 0;poll_at_ms=flow_millis()+(unsigned)interval*1000;
- char b[2048]="";pair(b,sizeof(b),"device_code",device);
+static void poll_prepare(char*b,size_t bsz,char*url,size_t usz){
+ b[0]=0;pair(b,bsz,"device_code",device);
 #ifdef WII_TWITCH_AUTH
- pair(b,sizeof(b),"client_id",cid);pair(b,sizeof(b),"grant_type","urn:ietf:params:oauth:grant-type:device_code");pair(b,sizeof(b),"scopes",app_flow?APP_SCOPES:SCOPES);const char*url=TOKEN_URL;
+ pair(b,bsz,"client_id",flow_cid);pair(b,bsz,"grant_type","urn:ietf:params:oauth:grant-type:device_code");pair(b,bsz,"scopes",flow_app?APP_SCOPES:SCOPES);snprintf(url,usz,"%s",TOKEN_URL);
 #else
- const char*url=kick_endpoint("token");
+ snprintf(url,usz,"%s",kick_endpoint("token"));
 #endif
- reply*r=calloc(1,sizeof(*r));if(!r)return -1;long c=request(url,b,0,r);memset(b,0,sizeof(b));char msg[128],error[128];field(r->data,"message",msg,sizeof(msg));field(r->data,"error",error,sizeof(error));
- if(c==200){int ok=tokens(r->data,0);device[0]=link[0]=ucode[0]=0;flow_active=0;memset(r,0,sizeof(*r));free(r);return ok&&auth_ensure()?1:-1;}
- if(!strcmp(msg,"authorization_pending")||!strcmp(error,"authorization_pending")){free(r);return 0;}
- if(!strcmp(msg,"slow_down")||!strcmp(error,"slow_down")){interval+=5;poll_at_ms=flow_millis()+(unsigned)interval*1000;free(r);return 0;}
- if(c==0||c>=500||c==429){poll_at_ms=flow_millis()+15000;snprintf(info,sizeof(info),T("Esperando red/relay; no se reenvía ningún mensaje"));free(r);return 0;}
- device[0]=link[0]=ucode[0]=0;flow_active=0;snprintf(info,sizeof(info),T("Autorización denegada/vencida (HTTP %ld). Nuevo QR."),c);free(r);return -1;
+}
+/* 1 = sesion nueva guardada (falta verificar la cuenta: verify_pending), 0 = seguir esperando, -1 = fallo */
+static int poll_apply(long c,reply*r){
+ char msg[128],error[128];field(r->data,"message",msg,sizeof(msg));field(r->data,"error",error,sizeof(error));
+ if(c==200){
+  /* la sesion anterior sigue intacta hasta aca: se reemplaza solo ahora que Twitch entrego el token */
+  char oc[sizeof(cid)],on[sizeof(name)],ou[sizeof(user_id)],ol[sizeof(saved_login)],och[sizeof(chan_cache)],oci[sizeof(chan_id)];int ofs=follow_scope,ocs=chat_scope;
+  snprintf(oc,sizeof(oc),"%s",cid);snprintf(on,sizeof(on),"%s",name);snprintf(ou,sizeof(ou),"%s",user_id);snprintf(ol,sizeof(ol),"%s",saved_login);snprintf(och,sizeof(och),"%s",chan_cache);snprintf(oci,sizeof(oci),"%s",chan_id);
+  snprintf(cid,sizeof(cid),"%s",flow_cid);follow_scope=chat_scope=0;name[0]=user_id[0]=saved_login[0]=chan_cache[0]=chan_id[0]=0;
+  int ok=tokens(r->data,0);device[0]=link[0]=ucode[0]=0;flow_active=0;
+  if(!ok){snprintf(cid,sizeof(cid),"%s",oc);snprintf(name,sizeof(name),"%s",on);snprintf(user_id,sizeof(user_id),"%s",ou);snprintf(saved_login,sizeof(saved_login),"%s",ol);snprintf(chan_cache,sizeof(chan_cache),"%s",och);snprintf(chan_id,sizeof(chan_id),"%s",oci);follow_scope=ofs;chat_scope=ocs;return -1;}
+  want_app=flow_app;verify_pending=1;return 1;
+ }
+ if(!strcmp(msg,"authorization_pending")||!strcmp(error,"authorization_pending"))return 0;
+ if(!strcmp(msg,"slow_down")||!strcmp(error,"slow_down")){interval+=5;poll_at_ms=flow_millis()+(unsigned)interval*1000;return 0;}
+ if(c==0||c>=500||c==429){poll_at_ms=flow_millis()+15000;snprintf(info,sizeof(info),T("Esperando conexión con Twitch; reintentando..."));return 0;}
+ device[0]=link[0]=ucode[0]=0;flow_active=0;snprintf(info,sizeof(info),T("Autorización denegada/vencida (HTTP %ld). Nuevo QR."),c);return -1;
+}
+/* codigo vencido: -1 y se borra el flujo */
+static int poll_expired(void){if(!flow_expired())return 0;device[0]=link[0]=ucode[0]=0;flow_active=0;snprintf(info,sizeof(info),T("Código vencido: pulsá Nuevo QR"));return 1;}
+int auth_poll(void){if(!device[0])return 0;if(poll_expired())return -1;if(flow_millis()<poll_at_ms)return 0;poll_at_ms=flow_millis()+(unsigned)interval*1000;
+ char b[2048],url[128];poll_prepare(b,sizeof(b),url,sizeof(url));
+ reply*r=calloc(1,sizeof(*r));if(!r)return -1;long c=request(url,b,0,r);memset(b,0,sizeof(b));
+ int rc=poll_apply(c,r);memset(r,0,sizeof(*r));free(r);
+ if(rc==1){verify_pending=0;return auth_ensure()?1:-1;}
+ return rc;
+}
+int auth_begin_bg(int app){char url[128],b[1024];
+#ifndef WII_TWITCH_AUTH
+ app=0;
+#endif
+ if(!begin_prepare(app,url,sizeof(url),b,sizeof(b)))return 0;
+ job_submit(JK_BEGIN,url,b);
+ memset(b,0,sizeof(b));
+ return 1;}
+int auth_busy(void){return live_kind==JK_BEGIN;}
+int auth_verifying(void){return verify_pending;}
+void auth_cancel(void){job_abort();verify_pending=0;}
+/* Una vuelta del bucle de la UI: recoge el resultado del hilo y lanza el pedido siguiente. Nunca espera a la red.
+ * Devuelve 1 = cuenta lista, -1 = fallo / codigo vencido, 0 = nada nuevo. */
+int auth_tick(void){
+ if(verify_pending){verify_pending=0;return auth_ensure()?1:-1;}   /* un cuadro despues de recibir el token */
+ int ret=0;
+ if(th_have&&jb_done){
+  int live=job.gen==jb_gen&&live_kind,kind=job.kind;long c=job.http;job_reap();
+  if(live){live_kind=0;if(kind==JK_BEGIN)begin_apply(c,&job.r);else{ret=poll_apply(c,&job.r);if(ret==1)ret=0;}}   /* 1: token guardado, la cuenta se verifica en la proxima vuelta (verify_pending) */
+  memset(&job.r,0,sizeof(job.r));job.kind=0;
+ }
+ job_pump();
+ if(ret)return ret;
+ if(live_kind||nq_set||!device[0])return 0;
+ if(poll_expired())return -1;
+ if(flow_millis()<poll_at_ms)return 0;
+ poll_at_ms=flow_millis()+(unsigned)interval*1000;
+ {char b[2048],url[128];poll_prepare(b,sizeof(b),url,sizeof(url));job_submit(JK_POLL,url,b);memset(b,0,sizeof(b));}
+ return 0;
 }
 int auth_import_callback(const char*u){(void)u;snprintf(info,sizeof(info),T("Esta versión usa QR público; no importa PKCE/códigos manuales"));return 0;}
 int auth_import_file(void){return auth_import_callback(NULL);}
-void auth_init(void){saved_login[0]=0;follow_scope=chat_scope=no_expiry=app_flow=0;chan_cache[0]=chan_id[0]=0;user_id[0]=0;flow_active=0;poll_at_ms=0;ready=0;token[0]=refresh[0]=name[0]=device[0]=link[0]=ucode[0]=0;expires=checked=pending_until=next_poll=retry_after=last_send=0;storage_failed=0;config();
+void auth_init(void){saved_login[0]=0;job_abort();verify_pending=0;follow_scope=chat_scope=no_expiry=want_app=flow_app=0;flow_cid[0]=0;chan_cache[0]=chan_id[0]=0;user_id[0]=0;flow_active=0;poll_at_ms=0;ready=0;token[0]=refresh[0]=name[0]=device[0]=link[0]=ucode[0]=0;expires=checked=pending_until=next_poll=retry_after=last_send=0;storage_failed=0;config();
  /* PKCE state is not valid for public relay login. Do not read old RTCs. */
  erasefile("oauth-pending.txt");erasefile("oauth-callback.txt");erasefile("oauth-url.txt");char b[1024+2*TOKEN_MAX];
  if(readfile("oauth-tokens.txt",b,sizeof(b))){char stored[129]="",issuer[384]="",*save,*ln=strtok_r(b,"\r\n",&save);while(ln){char*eq=strchr(ln,'=');if(eq){*eq++=0;if(!strcmp(ln,"client_id"))snprintf(stored,sizeof(stored),"%s",eq);if(!strcmp(ln,"issuer"))snprintf(issuer,sizeof(issuer),"%s",eq);if(!strcmp(ln,"access_token")&&safe_value(eq,sizeof(token)))snprintf(token,sizeof(token),"%s",eq);if(!strcmp(ln,"refresh_token")&&safe_value(eq,sizeof(refresh)))snprintf(refresh,sizeof(refresh),"%s",eq);if(!strcmp(ln,"expires"))expires=(time_t)strtoll(eq,NULL,10);if(!strcmp(ln,"no_expiry"))no_expiry=atoi(eq)==1;if(!strcmp(ln,"login")&&strlen(eq)<sizeof(name)&&auth_message_valid(eq))snprintf(name,sizeof(name),"%s",eq);if(!strcmp(ln,"user_id")&&strlen(eq)<sizeof(user_id)&&strspn(eq,"0123456789")==strlen(eq))snprintf(user_id,sizeof(user_id),"%s",eq);}ln=strtok_r(NULL,"\r\n",&save);}
 #ifdef WII_TWITCH_AUTH
  int match=auth_configured()&&!strcmp(cid,stored);
  /* sesion de v1.6 (WiiStream): se sigue usando para el chat con su propio client id */
- if(!match&&auth_configured()&&!strcmp(stored,OAUTH_TWITCH_LEGACY_CLIENT_ID)){snprintf(cid,sizeof(cid),"%s",stored);match=1;app_flow=1;}
+ if(!match&&auth_configured()&&!strcmp(stored,OAUTH_TWITCH_LEGACY_CLIENT_ID)){snprintf(cid,sizeof(cid),"%s",stored);match=1;want_app=1;}
 #else
  int match=auth_configured()&&!strcmp(relay,issuer)&&!strcmp(cid,stored);
 #endif

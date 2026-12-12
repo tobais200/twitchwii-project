@@ -42,6 +42,7 @@ extern in_ptr_t in_ptr;
 void input_init(void);
 u32  in_poll(void);
 void input_shutdown(void);           /* v1.6: salida: para el teclado USB */
+u32  in_dir_repeat(void);              /* direcciones de la ultima in_poll() que son autorepeticion */
 void in_flush(void);                 /* tras una carga bloqueante: ignorar botones hasta soltarlos */
 int  in_plus_edge(u32 d);            /* + fresco, confirmado ~90 ms despues; se cancela si llega A */
 void in_plus_cancel(void);           /* clips/VOD: no dejar un + pendiente cambiar la vista */
