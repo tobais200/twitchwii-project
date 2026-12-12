@@ -48,7 +48,7 @@ static void pts_claim_btn(int x, int y, int w, int h) {
 }
 static int pts_show_claim(void) { return points_visible() && (points_claimable() || points_claiming()); }
 static void draw_chat_panel(void) {
-    static tchat_t msgs[24];
+    static tchat_t msgs[24] TW_MEM2_BSS("chat_draw");   /* ~54 KB: en MEM2 */
     int n = chat_get(msgs, 24), i, k;
     chat_anim_begin();   /* la lista de emotes animados se arma de nuevo */
     gfx_rect(CHAT_X, 0, CHAT_W, SCR_H, 0x18181B);

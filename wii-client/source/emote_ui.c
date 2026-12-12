@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "tv.h"
+#include "mem2.h"
 #include "gfx.h"
 #include <ogc/lwp_watchdog.h>
 #include <gccore.h>
@@ -124,8 +125,9 @@ static int u8len(const char *s) {
 static int rich_static, rich_w;   /* vista previa del teclado: sin animacion; ancho medido */
 int chat_rich(const void *fp, int x, int y, int maxw, const tchat_t *m, u32 namecol, u32 textcol, int draw) {
     const Font *f = (const Font *)fp;
-    static tok_t t[MAXT];
-    static emo_seg_t sg[CHAT_TEXT_MAX + 1];
+    /* buffers de trabajo en MEM2 (.mem2bss): solo los usa el hilo principal (chat_rich no es reentrante) */
+    static tok_t t[MAXT] TW_MEM2_BSS("chat_tok");
+    static emo_seg_t sg[CHAT_TEXT_MAX + 1] TW_MEM2_BSS("chat_seg");
     int nt = 0, any = 0, i, si, ns;
     char url[160];
     if (m->name[0] && !m->sys) {

@@ -21,11 +21,11 @@
 #include "emote_text.h"
 
 #define NMSG 24
-static tchat_t ring[NMSG];
+static tchat_t ring[NMSG] TW_MEM2_BSS("chat_ring");   /* ~54 KB: en MEM2, no en MEM1 */
 static int head = 0, count = 0;
 static volatile int gen = 0, run = 0;
 static char login[48];
-static char authpass[2048],authnick[64],outgoing[351],outgoing_tag[2048];
+static char authpass[2048],authnick[64],outgoing[351],outgoing_tag[2048] TW_MEM2_BSS("chat_otag");
 static volatile int authenticated,write_ready;static int rejected;static u64 last_send;
 static char status[96] = "";
 static volatile int connected;
@@ -55,7 +55,7 @@ static void push_e(const char *name, const char *text, u32 color, int sys, const
     snprintf(m->name, sizeof(m->name), "%s", name);
     emote_copy_text(m->text, sizeof(m->text), text);
     m->sys = sys; emote_tag_parse(m, emotes);
-    if (!sys && !m->ne) emote_unwrap(m->text);   /* sin tag: "[emote:ID:NOMBRE]" -> "NOMBRE" (nunca se ve el codigo) */
+    if (!sys) emote_unwrap_msg(m);   /* "[emote:ID:NOMBRE]" -> "NOMBRE" (nunca se ve el codigo), tambien junto a emotes reales del tag */
     m->color = color ? color : 0x9146FF;
     m->sys = sys;
     gen++;

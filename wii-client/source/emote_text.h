@@ -23,6 +23,9 @@ int  emote_span_add(tchat_t *m, int bs, int be, const char *id);
 void emote_copy_text(char *dst, size_t cap, const char *src);
 /* quita a mano la sintaxis "[emote:ID:NOMBRE]" (formato interno de KickWii) -> "NOMBRE", en el lugar */
 void emote_unwrap(char *text);
+/* igual, sobre un mensaje: tambien con emotes reales de Twitch (tag) en el mismo mensaje. Los rangos se corrigen al texto nuevo;
+ * un emote que toca un trozo sacado queda como texto con su nombre. Tokens anidados/mal formados: nunca queda "[emote:". */
+void emote_unwrap_msg(tchat_t *m);
 
 /* ---- troceado para el dibujo ---- */
 enum { ESEG_WORD = 0, ESEG_SPACE = 1, ESEG_EMOTE = 2 };

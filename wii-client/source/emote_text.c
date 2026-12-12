@@ -66,22 +66,116 @@ int emote_tag_parse(tchat_t *m, const char *tag) {
     return m->ne;
 }
 
-void emote_unwrap(char *text) {
+/* ---- "[emote:ID:NOMBRE]" (formato interno de KickWii) -> "NOMBRE" ----
+ * Un token mal formado se consume ENTERO (id de cualquier largo, espacios antes de ':' o ']', ':' de mas, espacios alrededor del
+ * nombre, tokens anidados "[emote:25:[emote:1:LUL]]"): nunca queda "[emote:", ni el id, ni un trozo ":NOMBRE]" como texto.
+ * Con nombre -> se muestra el nombre; sin nombre -> se descarta. Un tope de profundidad/pasadas acota el trabajo; lo que
+ * sobreviva (anidado muy hondo) pierde el prefijo "[emote:" en una pasada final. Nunca crece: la salida es <= la entrada. */
+#define TOK "[emote:"
+#define TOKL 7
+#define UW_BAD 0xFFFF
+static int is_digit_c(char c) { return c >= '0' && c <= '9'; }
+static int is_sp(char c) { return c == ' ' || c == '\t'; }
+static int name_ch(unsigned char c) { return c > 32 && c != 127 && c != '[' && c != ']'; }
+
+/* p apunta justo despues de "[emote:". Devuelve 1 si hay nombre (*nb y *nl lo ubican dentro de p), 0 si no hay nada usable.
+ * *used = bytes consumidos despues de "[emote:". */
+static int parse_after(const char *p, int depth, const char **nb, int *nl, int *used) {
+    int i = 0, nondig = 0, k;
+    *nb = p; *nl = 0;
+    for (;;) {   /* id: cualquier cantidad de caracteres de id; hasta 24 raros; espacios solo si sigue ':', ']' o un digito */
+        char c = p[i];
+        if (!c || c == ':' || c == ']' || c == '[') break;
+        if (is_sp(c)) {
+            k = i; while (is_sp(p[k])) k++;
+            if (p[k] == ':' || p[k] == ']' || is_digit_c(p[k])) { i = k; continue; }
+            break;
+        }
+        if ((unsigned char)c < 33) break;
+        if (!id_char_ok(c) && ++nondig > 24) break;
+        i++;
+    }
+    if (p[i] != ':') { if (p[i] == ']') i++; *used = i; return 0; }   /* sin nombre: se va el id y el ']' */
+    i++;
+    k = i; while (is_sp(p[k])) k++;   /* "[emote:12: KEKW]" */
+    if (k > i) {
+        int m = k; while (name_ch((unsigned char)p[m])) m++;
+        if (!strncmp(p + k, TOK, TOKL) || (m > k && p[m] == ']')) i = k;
+    }
+    if (depth < 4 && !strncmp(p + i, TOK, TOKL)) {   /* anidado: "[emote:25:[emote:1:LUL]]" -> el nombre es el del interior */
+        const char *inb; int inl, u, r;
+        r = parse_after(p + i + TOKL, depth + 1, &inb, &inl, &u);
+        i += TOKL + u;
+        k = i; while (is_sp(p[k])) k++;
+        if (p[k] == ']') i = k + 1;
+        *used = i;
+        if (r) { *nb = inb; *nl = inl; }
+        return r;
+    }
+    *nb = p + i;
+    while (name_ch((unsigned char)p[i])) i++;
+    *nl = (int)((p + i) - *nb);
+    k = i; while (is_sp(p[k])) k++;   /* "KEKW  ]" */
+    if (p[k] == ']') i = k;
+    if (p[i] == ']') i++;
+    *used = i;
+    return *nl > 0;
+}
+
+/* una pasada en el lugar. del[i] (si no es NULL) = bytes sacados antes del byte original i (UW_BAD: i cae dentro de un token).
+ * force: solo borra el prefijo "[emote:" (ultimo recurso). Devuelve 1 si cambio algo. */
+static int unwrap_pass(char *text, unsigned short *del, int force) {
     char *w = text, *r = text;
+    int changed = 0;
     while (*r) {
-        if (!strncmp(r, "[emote:", 7)) {
-            const char *a = r + 7, *c = a;
-            while (*c && *c != ':' && *c != ']' && *c != ' ' && id_char_ok(*c)) c++;
-            if (c > a && *c == ':') {
-                const char *n = c + 1, *e = n;
-                while (*e && *e != ']' && *e != ' ' && *e != '[') e++;
-                if (*e == ']' && e > n) { memmove(w, n, e - n); w += e - n; r = (char *)e + 1; continue; }
+        if (del) del[r - text] = (unsigned short)(r - w);
+        if (!strncmp(r, TOK, TOKL)) {
+            const char *nb; int nl, used, adv;
+            if (force) { nb = r; nl = 0; used = 0; adv = TOKL; }
+            else { parse_after(r + TOKL, 0, &nb, &nl, &used); adv = TOKL + used; }
+            if (del) for (int j = 1; j < adv; j++) del[(r - text) + j] = UW_BAD;
+            if (nl) memmove(w, nb, nl);
+            w += nl; r += adv; changed = 1;
+            continue;
+        }
+        if (*r == '[') {   /* mensaje cortado dentro del propio prefijo "[emot": se saca ese resto */
+            size_t rest = strlen(r);
+            if (rest >= 3 && rest < TOKL && !strncmp(r, TOK, rest)) {
+                if (del) for (size_t j = 1; j < rest; j++) del[(r - text) + j] = UW_BAD;
+                r += rest; changed = 1; break;
             }
         }
         *w++ = *r++;
     }
+    if (del) del[r - text] = (unsigned short)(r - w);
     *w = 0;
+    return changed;
 }
+
+/* ajusta los emotes de Twitch a un texto que cambio: los que tocan un trozo sacado dejan de ser imagen (quedan como texto) */
+static void remap_spans(tchat_t *m, const unsigned short *del, int oldlen) {
+    int k = 0, i;
+    for (i = 0; i < m->ne; i++) {
+        int bs = m->eat[i], be = bs + m->elen[i];
+        if (be > oldlen || del[bs] == UW_BAD || del[be] == UW_BAD || del[bs] != del[be]) continue;
+        m->eat[k] = (unsigned short)(bs - del[bs]); m->elen[k] = m->elen[i]; m->eix[k] = m->eix[i]; k++;
+    }
+    m->ne = (unsigned short)k;
+}
+
+static void unwrap_core(char *text, tchat_t *m) {
+    unsigned short del[CHAT_TEXT_MAX + 1];
+    int it;
+    for (it = 0; it < 80 && strchr(text, '['); it++) {   /* tambien saca el resto "[emot" de un mensaje cortado */
+        int len = (int)strlen(text), use = m && m->ne && len <= CHAT_TEXT_MAX;
+        if (!unwrap_pass(text, use ? del : NULL, it >= 8)) break;   /* 8 pasadas normales; despues solo se saca el prefijo */
+        if (use) remap_spans(m, del, len);
+        else if (m && m->ne) m->ne = 0;                              /* no deberia pasar (texto mas largo que el tope) */
+    }
+}
+
+void emote_unwrap(char *text) { unwrap_core(text, NULL); }
+void emote_unwrap_msg(tchat_t *m) { if (!m->sys) unwrap_core(m->text, m); }
 
 int emote_split(const tchat_t *m, emo_seg_t *out, int max) {
     int pos = 0, e = 0, n = 0, len = (int)strlen(m->text);

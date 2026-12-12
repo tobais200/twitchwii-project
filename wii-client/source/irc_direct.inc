@@ -65,7 +65,7 @@ static int irc_line(irc_conn *c, char *line) {
         if (prefix) { while (*prefix == ' ' || *prefix == ':') prefix++; int i = 0; while (prefix[i] && prefix[i] != '!' && i < 27) { name[i] = prefix[i]; i++; } name[i] = 0; }
     }
     if (!strncmp(body, "\001ACTION ", 8)) { body += 8; char *end = strchr(body, '\001'); if (end) *end = 0; }
-    { static char emotes[2048]; irc_tag(line, "emotes", emotes, sizeof(emotes)); emote_tag_trim(emotes, sizeof(emotes)); push_e(name, body, parse_color(color), 0, emotes); }
+    { static char emotes[2048] TW_MEM2_BSS("irc_tag"); irc_tag(line, "emotes", emotes, sizeof(emotes)); emote_tag_trim(emotes, sizeof(emotes)); push_e(name, body, parse_color(color), 0, emotes); }
     return 1;
 }
 static int irc_connect(void) {
@@ -127,7 +127,7 @@ static void *direct_thread(void *unused) {
     }}else usleep(20000);
     LWP_MutexLock(mtx);write_ready=run&&authenticated&&c.welcomed;LWP_MutexUnlock(mtx);
     if(write_ready) {
-     char text[351]="",command[440];static char etag[2048];etag[0]=0;LWP_MutexLock(mtx);if(outgoing[0]){snprintf(text,sizeof(text),"%s",outgoing);snprintf(etag,sizeof(etag),"%s",outgoing_tag);outgoing[0]=0;outgoing_tag[0]=0;}LWP_MutexUnlock(mtx);
+     char text[351]="",command[440];static char etag[2048] TW_MEM2_BSS("irc_etag");etag[0]=0;LWP_MutexLock(mtx);if(outgoing[0]){snprintf(text,sizeof(text),"%s",outgoing);snprintf(etag,sizeof(etag),"%s",outgoing_tag);outgoing[0]=0;outgoing_tag[0]=0;}LWP_MutexUnlock(mtx);
      if(text[0]){snprintf(command,sizeof(command),"PRIVMSG #%s :%s\r\n",login,text);
       /* Clear before I/O: an uncertain/disconnected send is NEVER replayed. */
       if(!irc_send(&c,command)){push(T("Sistema"),T("Envío incierto: no se reintentará automáticamente"),0,1);alive=0;}
