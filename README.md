@@ -1,6 +1,17 @@
 # TwitchWii
 Unofficial Twitch client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams and recent VODs, play a channel's most popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Twitch-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on twitch.tv from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD) or a Homebrew Channel app. Since v1.4 it has a new 16:9 interface and runs on Wii, vWii (Wii U) and Wii mini (IOS58); see below.
 
+## What's new in v1.7
+
+A second way to sign in and a smoother login screen. The Homebrew Channel app still lives in `apps/TwitchWii/`; the WAD (Title ID `TTVW`) replaces the earlier channel.
+
+- **Two ways to sign in.** **QR de TV** (TV login) gives chat, Following and video and uses your account benefits (Turbo, subscriptions, subscriber-only VODs). **Login de la app** is the app-style login from v1.6 at `twitch.tv/activate`, for chat and Following. Switch between them on the login screen.
+- **Login runs in the background.** Requesting and checking the code no longer freezes the screen, so buttons keep working while the QR loads.
+- **D-Pad on the login screens.** You can move between the buttons and press A without the pointer. Holding a button no longer repeats it.
+- **Keeps your session.** Asking for a new QR no longer signs you out before the new one is approved.
+- **Smaller fixes.** The status text after a network error no longer mentions a relay (that was left over from KickWii), and the new texts are translated into all 11 languages.
+- Version 1.7 in `meta.xml` and on screen.
+
 ## What's new in v1.6
 
 Smoother playback, chat replay on VODs, a faster emote picker and a more reliable exit. The Homebrew Channel app lives in `apps/TwitchWii/`; the WAD (Title ID `TTVW`) replaces the earlier channel.
