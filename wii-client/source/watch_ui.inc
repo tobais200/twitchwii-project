@@ -78,7 +78,7 @@ static void draw_chat_panel(void) {
     }
     int y = watching_vod ? SCR_H - 12 : SCR_H - 84;   /* VOD: sin Seguir/Suscribirse ni campo para escribir */
     for (i = n - 1; i >= 0 && y > top; i--) {
-        char buf[260];
+        char buf[CHAT_TEXT_MAX + 40];
         int nl_name = strlen(msgs[i].name);
         int rich = !msgs[i].sys && msgs[i].ne;   /* emotes como imagenes */
         if (msgs[i].sys) snprintf(buf, sizeof(buf), "%s", msgs[i].text);

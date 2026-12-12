@@ -245,8 +245,7 @@ int  poll_running(void);
 void poll_pause(int p);       /* v1.3: 1 = chat oculto (sin consultas, sin cerrar la conexion); 0 = reanudar ya */
 
 /* ---- chat.c: chat de solo lectura (via companion), hilo propio ---- */
-/* ne emotes de Twitch en text[eat[i]..+elen[i]], id en eid (tag IRC "emotes"). */
-typedef struct { char name[28]; char text[200]; u32 color; int sys; unsigned char ne, eat[8], elen[8]; char eid[8][48]; } tchat_t;
+#include "chat_types.h"   /* tchat_t y los topes de emotes (aparte para poder probarlos en el host) */
 int emote_url(const char *id, char *out, int cap);
 void chat_test_inject(void);            /* chat.c */
 int chat_rich(const void *font, int x, int y, int maxw, const tchat_t *m, u32 namecol, u32 textcol, int draw);
@@ -255,6 +254,7 @@ void chat_replay_start(const char *vod_id);   /* v1.6: chat original de un VOD, 
 void chat_stop(void);
 int chat_auth_rejected(void);
 int  chat_gen(void);                         /* cambia cuando llega algo */
+void chat_each_emote(void (*cb)(const char *id, const char *name));   /* v1.9: emotes vistos en el chat (mas nuevos primero), sin copiar mensajes */
 int  chat_get(tchat_t *out, int max);        /* ultimos mensajes (mas viejo primero) */
 const char *chat_status(void);
 int chat_connected(void);

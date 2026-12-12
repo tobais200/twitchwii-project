@@ -10,6 +10,7 @@
 #include <gccore.h>
 #include <wiiuse/wpad.h>
 #include "dlog.h"
+#include "emote_text.h"
 #ifdef HOME_DEMO
 int demo_emote_auto = 0;
 #endif
@@ -17,7 +18,7 @@ int demo_emote_auto = 0;
 #define EH 18          /* alto del emote dibujado */
 #define LH_EMO 20      /* alto de linea si hay emotes cargados */
 #define LH_TXT 15
-#define MAXT 160
+#define MAXT (CHAT_TEXT_MAX + 8)   /* v1.9: nombre + ":" + espacio + a lo sumo un trozo por byte del mensaje (antes 160: el resto del mensaje se perdia) */
 typedef struct { const char *s; int n, w, kind; const kimg_t *im; const kanim_t *an; u32 col; } tok_t;   /* kind 0 texto 1 espacio 2 emote 3 nombre */
 
 /* ---- emotes animados visibles ----
@@ -108,11 +109,11 @@ int chat_anim_count(void) { return nvis; }
 void chat_anim_begin(void) { nvis = 0; thumbs_anim_gc(); }
 
 static int sub_w(const Font *f, const char *s, int n) {
-    char b[208]; if (n > 207) n = 207;
+    char b[CHAT_TEXT_MAX + 8]; if (n > (int)sizeof b - 1) n = sizeof b - 1;
     memcpy(b, s, n); b[n] = 0; return gfx_text_w(f, b);
 }
 static void sub_draw(const Font *f, int x, int y, const char *s, int n, u32 c, int bold) {
-    char b[208]; if (n > 207) n = 207;
+    char b[CHAT_TEXT_MAX + 8]; if (n > (int)sizeof b - 1) n = sizeof b - 1;
     memcpy(b, s, n); b[n] = 0; gfx_text(f, x, y, b, c); if (bold) gfx_text(f, x + 1, y, b, c);
 }
 static int u8len(const char *s) {
@@ -124,7 +125,8 @@ static int rich_static, rich_w;   /* vista previa del teclado: sin animacion; an
 int chat_rich(const void *fp, int x, int y, int maxw, const tchat_t *m, u32 namecol, u32 textcol, int draw) {
     const Font *f = (const Font *)fp;
     static tok_t t[MAXT];
-    int nt = 0, pos = 0, e = 0, any = 0, len = strlen(m->text), i;
+    static emo_seg_t sg[CHAT_TEXT_MAX + 1];
+    int nt = 0, any = 0, i, si, ns;
     char url[160];
     if (m->name[0] && !m->sys) {
         t[nt++] = (tok_t){ m->name, (int)strlen(m->name), gfx_text_w(f, m->name) + 1, 3, NULL, NULL, namecol };
@@ -132,23 +134,21 @@ int chat_rich(const void *fp, int x, int y, int maxw, const tchat_t *m, u32 name
         t[nt++] = (tok_t){ " ", 1, gfx_text_w(f, " "), 1, NULL, NULL, textcol };
     }
     int spw = gfx_text_w(f, " ");
-    while (pos < len && nt < MAXT) {
-        while (e < m->ne && m->eat[e] < pos) e++;
-        if (e < m->ne && m->eat[e] == pos && m->elen[e] > 0 && pos + m->elen[e] <= len) {
+    /* v1.9: emote_split parte el texto en palabras / espacios / emotes; los trozos juntos son EXACTAMENTE el texto. Un emote
+     * cuya imagen todavia no llego (o que no entro en la tabla) se dibuja como su nombre, nunca como un id. */
+    ns = emote_split(m, sg, CHAT_TEXT_MAX + 1);
+    for (si = 0; si < ns && nt < MAXT; si++) {
+        const emo_seg_t *g = &sg[si];
+        const char *s = m->text + g->off;
+        if (g->kind == ESEG_EMOTE) {
             const kimg_t *im = NULL; const kanim_t *an = NULL;
-            if (emote_url(m->eid[e], url, sizeof(url))) im = rich_static ? emote_get(url) : emote_get_anim(url, &an);
+            if (emote_url(CHAT_EID(m, g->emo), url, sizeof(url))) im = rich_static ? emote_get(url) : emote_get_anim(url, &an);
             if (!im) an = NULL;
-            int w = an ? an->w : im && im->h > 0 ? im->w * EH / im->h : sub_w(f, m->text + pos, m->elen[e]);
+            int w = an ? an->w : im && im->h > 0 ? im->w * EH / im->h : sub_w(f, s, g->len);
             if (im) any = 1;
-            t[nt++] = (tok_t){ m->text + pos, m->elen[e], w, 2, im, an, textcol };
-            pos += m->elen[e]; e++;
-            continue;
-        }
-        if (m->text[pos] == ' ') { t[nt++] = (tok_t){ m->text + pos, 1, spw, 1, NULL, NULL, textcol }; pos++; continue; }
-        int stop = (e < m->ne && m->eat[e] > pos) ? m->eat[e] : len, k = pos;
-        while (k < stop && m->text[k] != ' ') k++;
-        t[nt++] = (tok_t){ m->text + pos, k - pos, sub_w(f, m->text + pos, k - pos), 0, NULL, NULL, textcol };
-        pos = k;
+            t[nt++] = (tok_t){ s, g->len, w, 2, im, an, textcol };
+        } else if (g->kind == ESEG_SPACE) t[nt++] = (tok_t){ s, 1, spw, 1, NULL, NULL, textcol };
+        else t[nt++] = (tok_t){ s, g->len, sub_w(f, s, g->len), 0, NULL, NULL, textcol };
     }
     int lh = any ? LH_EMO : LH_TXT, ty = any ? 3 : 0, cx = 0, line = 0;
     rich_w = 0;

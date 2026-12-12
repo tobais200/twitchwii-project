@@ -1689,6 +1689,19 @@ u32 at_hook(void) {
     case 2: if(at_wait(SCR_WATCH,2500)){static int k=0;static u64 s0=0;if(!s0)s0=gettime();at_ts=gettime();chat_test_soak(k++);
              if(ticks_to_millisecs(gettime()-s0)>=(u64)AT_SOAK_MIN*60000){LOG("soak end k=%d",k);at_next();quit=1;}}break;
     }
+#elif defined(AUTOTEST_KBEMO)
+    /* v1.9: teclado con 30 emotes insertados (vista previa) y eco local del mensaje; no se manda nada a Twitch */
+    switch(at_step){
+    case 0: if(at_wait(SCR_HOME,8000)&&live_loaded){at_next();open_channel(NULL,AT_CHAN);}break;
+    case 1: if(at_wait(SCR_CHAN,6000)){at_next();start_watch();}break;
+    case 2: if(at_wait(SCR_WATCH,20000)){extern void auth_test_kbd(const char*);at_next();LOG("kbemo: abre el teclado");auth_test_kbd(pinfo.slug);LOG("kbemo: teclado cerrado");}break;
+    case 3: if(at_ms()>6000){at_next();LOG("kbemo: shot preview (t=%.0f)",ticks_to_millisecs(gettime()-t_start)/1000.0);}break;
+    case 4: if(at_ms()>5000){at_next();at_type("jaja ");}break;
+    case 5: if(at_ms()>3000){at_next();LOG("kbemo: shot preview con texto (t=%.0f)",ticks_to_millisecs(gettime()-t_start)/1000.0);}break;
+    case 6: if(at_ms()>5000){at_next();b=WPAD_BUTTON_PLUS;LOG("kbemo: + -> Enviar (eco local)");}break;
+    case 7: if(at_ms()>14000){at_next();LOG("kbemo: shot chat con el eco (t=%.0f)",ticks_to_millisecs(gettime()-t_start)/1000.0);}break;
+    case 8: if(at_ms()>6000){at_next();quit=1;}break;
+    }
 #elif defined(AUTOTEST_EMOTES)
     switch(at_step){
     case 0: if(at_wait(SCR_HOME,8000)&&live_loaded){at_next();open_channel(NULL,AT_CHAN);}break;

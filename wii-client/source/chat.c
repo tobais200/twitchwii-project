@@ -18,13 +18,14 @@
 #include "guard.h"
 #include "dlog.h"
 #include "mem2.h"
+#include "emote_text.h"
 
 #define NMSG 24
 static tchat_t ring[NMSG];
 static int head = 0, count = 0;
 static volatile int gen = 0, run = 0;
 static char login[48];
-static char authpass[2048],authnick[64],outgoing[351],outgoing_tag[600];
+static char authpass[2048],authnick[64],outgoing[351],outgoing_tag[2048];
 static volatile int authenticated,write_ready;static int rejected;static u64 last_send;
 static char status[96] = "";
 static volatile int connected;
@@ -41,41 +42,6 @@ static u32 parse_color(const char *c) {
     return v;
 }
 
-/* tag IRC "emotes=25:0-4,12-16/1902:6-10" (indices en caracteres) -> rangos en bytes de text. */
-static void parse_emotes(tchat_t *m, const char *tag) {
-    m->ne = 0;
-    if (!tag || !tag[0] || m->sys) return;
-    int tl = strlen(m->text);
-    /* indice de caracter -> byte */
-    static short cpos[201]; int nc = 0, b = 0;
-    while (b < tl && nc < 200) { cpos[nc++] = b; unsigned char c = m->text[b]; b += c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4; }
-    cpos[nc] = tl;
-    const char *p = tag;
-    while (*p && m->ne < 8) {
-        char id[48]; int k = 0;
-        while (*p && *p != ':' && k < 47) id[k++] = *p++;
-        id[k] = 0;
-        if (*p != ':') break;
-        p++;
-        while (*p && *p != '/') {
-            int s0 = (int)strtol(p, (char **)&p, 10), e0 = -1;
-            if (*p == '-') { p++; e0 = (int)strtol(p, (char **)&p, 10); }
-            if (e0 >= s0 && s0 >= 0 && e0 < nc && m->ne < 8) {
-                int bs = cpos[s0], be = cpos[e0 + 1], ok = be > bs && be - bs < 64;
-                for (int q = bs; ok && q < be; q++) if (m->text[q] == ' ') ok = 0;
-                for (const char *q = id; ok && *q; q++) if (!((*q >= '0' && *q <= '9') || (*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || *q == '_')) ok = 0;
-                if (ok) {   /* ordenados por posicion */
-                    int at = m->ne;
-                    while (at > 0 && m->eat[at - 1] > bs) { m->eat[at] = m->eat[at - 1]; m->elen[at] = m->elen[at - 1]; memcpy(m->eid[at], m->eid[at - 1], 48); at--; }
-                    m->eat[at] = bs; m->elen[at] = be - bs; snprintf(m->eid[at], 48, "%s", id); m->ne++;
-                }
-            }
-            if (*p == ',') p++;
-            else if (*p != '/') { while (*p && *p != '/') p++; }
-        }
-        if (*p == '/') p++;
-    }
-}
 int emote_url(const char *id, char *out, int cap) {
     if (!id || !id[0] || strlen(id) > 47) return 0;
     snprintf(out, cap, "https://static-cdn.jtvnw.net/emoticons/v2/%s/static/dark/1.0", id);   /* static = primer cuadro, 28 px */
@@ -87,8 +53,9 @@ static void push_e(const char *name, const char *text, u32 color, int sys, const
     if (count == NMSG) { head = (head + 1) % NMSG; m = &ring[(head + count - 1) % NMSG]; }
     else count++;
     snprintf(m->name, sizeof(m->name), "%s", name);
-    snprintf(m->text, sizeof(m->text), "%s", text);
-    m->sys = sys; parse_emotes(m, emotes);
+    emote_copy_text(m->text, sizeof(m->text), text);
+    m->sys = sys; emote_tag_parse(m, emotes);
+    if (!sys && !m->ne) emote_unwrap(m->text);   /* sin tag: "[emote:ID:NOMBRE]" -> "NOMBRE" (nunca se ve el codigo) */
     m->color = color ? color : 0x9146FF;
     m->sys = sys;
     gen++;
@@ -117,7 +84,7 @@ static void *chat_thread(void *a) {
             else if (!strncmp(st, "conectado", 9)) { connected=1; snprintf(status, sizeof(status), "%s", T("Conectado")); }
             else { connected=0; snprintf(status, sizeof(status), "%s", st); }
             for (e = arr ? jarr_first(arr) : NULL; e; e = jarr_next(e)) {
-                char nm[28] = "", tx[200] = "", co[12] = "";
+                char nm[28] = "", tx[CHAT_TEXT_MAX] = "", co[12] = "";
                 const char *v;
                 if ((v = jget(e, "id"))) { long long id = jnum(v); if (id > since) since = id; }
                 if ((v = jget(e, "name")) && !jis_null(v)) jstr(v, nm, sizeof(nm));
@@ -228,17 +195,17 @@ static int rp_fetch(const char *vod, int off, const char *cursor, int *hasnext, 
             if ((x = jget(ms, "userColor")) && !jis_null(x)) jstr(x, col, sizeof col);
             const char *fr = jget(ms, "fragments"), *f; int tl = 0;
             for (f = fr ? jarr_first(fr) : NULL; f; f = jarr_next(f)) {
-                char ft[220] = ""; const char *t = jget(f, "text"), *em = jget(f, "emote");
+                char ft[CHAT_TEXT_MAX] = ""; const char *t = jget(f, "text"), *em = jget(f, "emote");
                 if (t && !jis_null(t)) jstr(t, ft, sizeof ft);
                 int fl = strlen(ft);
                 if (tl + fl >= (int)sizeof q->m.text) { fl = sizeof q->m.text - 1 - tl; while (fl > 0 && (ft[fl] & 0xC0) == 0x80) fl--; ft[fl] = 0; }
-                if (em && !jis_null(em) && q->m.ne < 8 && fl > 0 && fl < 64 && !strchr(ft, ' ')) {
+                memcpy(q->m.text + tl, ft, fl); q->m.text[tl + fl] = 0;
+                if (em && !jis_null(em) && fl > 0 && fl < 64 && !strchr(ft, ' ')) {
                     char id[48] = ""; const char *ei = jget(em, "emoteID");
                     if (ei && !jis_null(ei)) jstr(ei, id, sizeof id);
-                    int ok = id[0] != 0; for (const char *z = id; ok && *z; z++) if (!((*z >= '0' && *z <= '9') || (*z >= 'a' && *z <= 'z') || (*z >= 'A' && *z <= 'Z') || *z == '_')) ok = 0;
-                    if (ok) { q->m.eat[q->m.ne] = tl; q->m.elen[q->m.ne] = fl; snprintf(q->m.eid[q->m.ne], 48, "%s", id); q->m.ne++; }
+                    emote_span_add(&q->m, tl, tl + fl, id);   /* si no entra (tope de emotes/ids) queda como texto con su nombre */
                 }
-                memcpy(q->m.text + tl, ft, fl); tl += fl; q->m.text[tl] = 0;
+                tl += fl;
                 if (tl >= (int)sizeof q->m.text - 1) break;
             }
         }
@@ -310,6 +277,20 @@ int chat_gen(void) { return gen; }
 const char *chat_status(void) { return status; }
 int chat_connected(void) { return connected; }
 
+void chat_each_emote(void (*cb)(const char *id, const char *name)) {
+    if (!mtx_ok) return;
+    LWP_MutexLock(mtx);
+    for (int i = count - 1; i >= 0; i--) {
+        const tchat_t *m = &ring[(head + i) % NMSG]; int tl = (int)strlen(m->text);
+        for (int k = 0; k < m->ne; k++) {
+            char nm[40]; int L = m->elen[k];
+            if (L <= 0 || L >= 40 || m->eat[k] + L > tl) continue;
+            memcpy(nm, m->text + m->eat[k], L); nm[L] = 0;
+            cb(CHAT_EID(m, k), nm);
+        }
+    }
+    LWP_MutexUnlock(mtx);
+}
 int chat_get(tchat_t *out, int max) {
     int i, n;
     if (pending_start && th_done && th == LWP_THREAD_NULL) { char w[48]; snprintf(w, sizeof w, "%s", pending_who); pending_start = 0; if (pending_kind) chat_replay_start(w); else chat_start(w); }
@@ -350,7 +331,21 @@ void chat_test_soak(int k){char t[400],tag[600];int n=sizeof(soak_id)/sizeof(soa
  push_e("Soak",t,0x53FC18,0,tag);}
 #endif
 #ifdef AUTOTEST_EMOTES
+/* v1.9: mensajes con MUCHOS emotes (ids clasicos de Twitch): 12 distintos, 32 con repetidos y 70 (mas que el tope de 64) */
+static void chat_test_many(void){
+ static const char *nm[]={"Kappa","LUL","PogChamp","Kreygasm","4Head","BibleThump","SwiftRage","DansGame","FailFish","ResidentSleeper","TriHard","SeemsGood"};
+ static const char *id[]={"25","425618","305954156","41","354","86","34","33","360","245","120232","64138"};
+ static const int cnt[]={70,12,32};static const char *who[]={"Setenta","Doce","Treintaydos"};
+ for(int c=0;c<3;c++){char t[CHAT_TEXT_MAX],tag[2048];int p=0,q=0,pos[80],who_[80],n=0;
+  for(int i=0;i<cnt[c]&&p<480;i++){int k=c==0?i%2:c==1?i:(i*5)%12;pos[n]=p;who_[n++]=k;p+=snprintf(t+p,sizeof t-p,"%s ",nm[k]);}
+  t[p-1]=0;
+  for(int k=0;k<12;k++){int first=1;   /* agrupado por id, como el tag IRC */
+   for(int i=0;i<n;i++)if(who_[i]==k){
+    if(first)q+=snprintf(tag+q,sizeof tag-q,"%s%s:",q?"/":"",id[k]);else q+=snprintf(tag+q,sizeof tag-q,",");
+    q+=snprintf(tag+q,sizeof tag-q,"%d-%d",pos[i],pos[i]+(int)strlen(nm[k])-1);first=0;}}
+  push_e(who[c],t,0x53FC18,0,tag);}}
 void chat_test_inject(void){if(!mtx_ok)return;
+ static int many=0;if(many++%6==0)chat_test_many();   /* cada 6 llamadas (~18 s): se alcanza a ver en pantalla */
  /* "Kappa hola LUL animado PogChamp y un texto largo para probar el corte de linea Kappa" */
  push_e("PruebaEmotes","Kappa hola LUL animado catJAM y un texto largo para probar el corte de linea Kappa",0x53FC18,0,"25:0-4,77-81/425618:11-13/emotesv2_dcd06b30a5c24f6eb871e8f5edbd44f7:23-28");
  push_e("Otro","\xc3\xa1\xc3\xa9 Kappa Kappa",0xFF7A00,0,"25:3-7,9-13");}

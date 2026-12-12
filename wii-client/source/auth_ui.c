@@ -5,6 +5,7 @@
 #include <gccore.h>
 #include <wiiuse/wpad.h>
 #include "tv.h"
+#include "emote_text.h"
 #include "auth.h"
 #include "qrcodegen.h"
 #define OX ((SCR_W-640)/2)
@@ -101,7 +102,9 @@ static void tw_add(const char*id,const char*name,int group,int locked,const char
  if(tw_n>=TW_NEM||!id[0]||!name[0]||strlen(name)>=sizeof(tw_em[0].name)||strlen(id)>=sizeof(tw_em[0].id)||tw_has(id))return;
  for(const char*p=name;*p;p++)if((unsigned char)*p<33)return;
  emo_item_t*e=&tw_em[tw_n++];memset(e,0,sizeof(*e));snprintf(e->id,sizeof(e->id),"%s",id);snprintf(e->name,sizeof(e->name),"%s",name);e->group=group;e->locked=locked;snprintf(e->note,sizeof(e->note),"%s",note?note:"");}
-static void tw_seen(void){static tchat_t m[24];int n=chat_get(m,24);for(int i=n-1;i>=0;i--)for(int k=0;k<m[i].ne;k++){char nm[40];int L=m[i].elen[k];if(L<=0||L>=40||m[i].eat[k]+L>(int)strlen(m[i].text))continue;memcpy(nm,m[i].text+m[i].eat[k],L);nm[L]=0;tw_add(m[i].eid[k],nm,2,0,T("visto en el chat"));}}
+static void tw_seen_cb(const char *id,const char *name){tw_add(id,name,2,0,T("visto en el chat"));}
+/* v1.9: recorre el anillo del chat bajo su candado, sin copiar los 24 mensajes (cada uno pesa ~2,3 KB desde que caben 64 emotes) */
+static void tw_seen(void){chat_each_emote(tw_seen_cb);}
 static int tw_helix_list(const char*json,int group,int chan){int n=0;const char*arr=json?jget(json,"data"):NULL;
  for(const char*e=arr?jarr_first(arr):NULL;e;e=jarr_next(e)){char id[48]="",nm[40]="",ty[24]="";const char*v;
   if((v=jget(e,"id")))jstr(v,id,sizeof(id));if((v=jget(e,"name")))jstr(v,nm,sizeof(nm));if((v=jget(e,"emote_type"))&&!jis_null(v))jstr(v,ty,sizeof(ty));
@@ -143,37 +146,47 @@ static int kb_emote(char*out,int cap){
 extern int demo_emote_auto;
 int demo_emote_grid(const char *chan){char out[64];kb_chan_tw=chan;demo_emote_auto=1;return kb_emote(out,sizeof out);}   /* solo pruebas: abre el selector de emotes */
 #endif
-/* vista previa: las palabras que son emotes conocidos se dibujan como imagen */
+/* busca una palabra entre los emotes conocidos (canal, globales, vistos en el chat) */
+static const char *tw_find(const char*w,int n,void*ctx){(void)ctx;for(int k=0;k<tw_n;k++)if(tw_em[k].name[0]==w[0]&&(int)strlen(tw_em[k].name)==n&&!strncmp(tw_em[k].name,w,n))return tw_em[k].id;return NULL;}
+/* vista previa: las palabras que son emotes conocidos se dibujan como imagen (v1.9: todo el campo, hasta CHAT_EMO_MAX emotes;
+ * los que no entren se ven con su nombre, nunca con un codigo) */
 static int kb_preview(const char*buf,int x,int y,int w){
- static tchat_t m;memset(&m,0,sizeof(m));const char*s=buf;size_t L=strlen(buf);if(L>190){s=buf+L-190;const char*q=strchr(s,' ');if(q)s=q+1;}
- snprintf(m.text,sizeof(m.text),"%s",s);int len=strlen(m.text);
- for(int i=0;i<len&&m.ne<8;){while(i<len&&m.text[i]==' ')i++;int j=i;while(j<len&&m.text[j]!=' ')j++;
-  if(j>i&&j-i<40){for(int k=0;k<tw_n;k++)if((int)strlen(tw_em[k].name)==j-i&&!strncmp(tw_em[k].name,m.text+i,j-i)){m.eat[m.ne]=i;m.elen[m.ne]=j-i;snprintf(m.eid[m.ne],sizeof(m.eid[0]),"%s",tw_em[k].id);m.ne++;break;}}
-  i=j;}
+ static tchat_t m;emote_preview_fill(&m,buf,tw_find,NULL);
  if(!m.ne)return -1;
  return emote_preview_draw(&m,x,y,w);}
 /* arma el tag "emotes" (indices en caracteres, como IRC) para el propio mensaje,
- * buscando cada palabra en los emotes conocidos (canal, globales, vistos en el chat). */
+ * buscando cada palabra en los emotes conocidos (canal, globales, vistos en el chat). Solo es para el eco local: lo que se
+ * manda a Twitch es el texto con los nombres. */
 int kb_emote_tag(const char *text, char *tag, int cap){
- int q=0,len=strlen(text),ci=0,i=0,ne=0;tag[0]=0;
  tw_seen();
- while(i<len&&ne<8){
-  while(i<len&&text[i]==' '){i++;ci++;}
-  int j=i,cs=ci;
-  while(j<len&&text[j]!=' '){unsigned char c=text[j];j+=c<0x80?1:(c&0xE0)==0xC0?2:(c&0xF0)==0xE0?3:4;ci++;}
-  if(j>len)j=len;
-  if(j>i&&j-i<40)for(int k=0;k<tw_n;k++)if((int)strlen(tw_em[k].name)==j-i&&!strncmp(tw_em[k].name,text+i,j-i)){
-   int w=snprintf(tag+q,cap-q,"%s%s:%d-%d",q?"/":"",tw_em[k].id,cs,ci-1);if(w<0||w>=cap-q){tag[q]=0;return ne;}q+=w;ne++;break;}
-  i=j;}
- return ne;}
+ return emote_tag_build(text,tag,cap,tw_find,NULL);}
 #ifdef AUTOTEST_OWNEMOTE
 /* el mismo camino que un envio real (tag calculado + eco local), sin mandar nada a Twitch */
 void auth_test_own_echo(const char*channel,const char*text){
- static char etag[600];kb_chan_tw=channel;if(!tw_n||strcmp(tw_chan,kb_chan_tw))tw_load(kb_chan_tw);
+ static char etag[2048];kb_chan_tw=channel;if(!tw_n||strcmp(tw_chan,kb_chan_tw))tw_load(kb_chan_tw);
  int ne=kb_emote_tag(text,etag,sizeof(etag));
  chat_local_echo("rc10_antes",text);            /* como quedaba antes: sin tag -> solo texto */
  chat_local_echo_e("rc11_ahora",text,etag);     /* ahora: con los rangos de los emotes */
  FILE*f=fopen("sd:/twitchwii-test/autotest.log","a");if(f){fprintf(f,"OWNEMOTE: %d emotes conocidos, texto='%s' tag='%s' (%d)\n",tw_n,text,etag,ne);fclose(f);}
+}
+#endif
+#ifdef AUTOTEST_KBEMO
+/* v1.9 (prueba en Dolphin, sin cuenta): campo del teclado con 30 emotes ya insertados (los mismos que insertaria el selector), vista
+ * previa con imagenes, y al aceptar el eco local con el tag. Escribe en sd:/twitchwii-test/kbemo.log el texto que SALDRIA a Twitch. */
+void auth_test_kbd(const char *channel){
+ static const char *nm[]={"Kappa","LUL","PogChamp","Kreygasm","4Head","BibleThump","SwiftRage","DansGame","FailFish","ResidentSleeper","TriHard","SeemsGood"};
+ static const char *id[]={"25","425618","305954156","41","354","86","34","33","360","245","120232","64138"};
+ tw_n=0;snprintf(tw_chan,sizeof(tw_chan),"%s",channel);kb_chan_tw=channel;
+ for(int i=0;i<12;i++)tw_add(id[i],nm[i],1,0,"");
+ char text[351]="mira ";int len=5,n=0;
+ for(int i=0;i<200;i++){if(!emote_kb_insert(text,350,&len,nm[(i*5)%12]))break;n++;}
+ sui_kb_preview=kb_preview;
+ int ok=sui_text_input_ex("Escribir en el chat","prueba v1.9: emotes en el campo",text,350,"Enviar","");
+ sui_kb_preview=NULL;
+ static char etag[2048];size_t L=strlen(text);while(L&&text[L-1]==' ')text[--L]=0;
+ int ne=kb_emote_tag(text,etag,sizeof(etag));
+ FILE*f=fopen("sd:/twitchwii-test/kbemo.log","a");if(f){fprintf(f,"insertados=%d ok=%d bytes=%d emotes_en_tag=%d valido=%d\nWIRE: PRIVMSG #%s :%s\nTAG(solo eco local): %s\n",n,ok,(int)L,ne,auth_message_valid(text),channel,text,etag);fclose(f);}
+ if(ok)chat_local_echo_e("Yo (prueba)",text,etag);
 }
 #endif
 void auth_compose(const char *channel,unsigned long broadcaster){
@@ -192,7 +205,7 @@ void auth_compose(const char *channel,unsigned long broadcaster){
  if(!ok){ui_overlay_leave();return;}{size_t n=strlen(text);while(n&&text[n-1]==' ')text[--n]=0;}   /* sin el espacio final del selector */
  if(!auth_message_valid(text)){ui_toast(T("Mensaje vacío, muy largo o con caracteres de control. No enviado."));ui_overlay_leave();return;}
 #ifdef WII_TWITCH_AUTH
- static char etag[600];if(!tw_n||strcmp(tw_chan,kb_chan_tw))tw_load(kb_chan_tw);kb_emote_tag(text,etag,sizeof(etag));
+ static char etag[2048];if(!tw_n||strcmp(tw_chan,kb_chan_tw))tw_load(kb_chan_tw);kb_emote_tag(text,etag,sizeof(etag));
  if(!auth_chat_irc()){   /* v1.7: sesion sin chat:edit -> GraphQL */
   if(auth_gql_chat_send(kb_chan_tw,text)){chat_local_echo_e(auth_login(),text,etag);ui_toast(T("Twitch acepto el mensaje"));}else ui_toast(auth_status());
  }else if(!chat_send_text_e(text,etag))ui_toast(T("No enviado: chat conectando, ocupado o límite de frecuencia."));else ui_toast(T("En cola IRC. Un aviso del servidor puede rechazarlo."));

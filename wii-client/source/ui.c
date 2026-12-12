@@ -14,6 +14,7 @@
 #include <wiiuse/wpad.h>
 #include <ogc/lwp.h>
 #include "tv.h"
+#include "emote_text.h"
 #include "guard.h"
 #include "mem2.h"
 #define KB_MEM2_ALLOC twitchwii_mem2_alloc
@@ -624,13 +625,8 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
         if (fire == -3) {   /* grilla de emotes; inserta separado por espacios */
             char ins[96] = "";
             if (sui_kb_emote_hook(ins, sizeof ins) && ins[0]) {
-                int need = strlen(ins) + 2;
-                if (len + need <= max) {
-                    if (len && buf[len - 1] != ' ') buf[len++] = ' ';
-                    memcpy(buf + len, ins, strlen(ins)); len += strlen(ins);
-                    if (buf[len - 1] != ' ') buf[len++] = ' ';
-                    buf[len] = 0;
-                } else ui_toast(T("No entra: el mensaje ya está lleno."));
+                /* v1.9: el nombre entra entero (con sus espacios) o no entra; nunca queda cortado a la mitad */
+                if (!emote_kb_insert(buf, max, &len, ins)) ui_toast(T("No entra: el mensaje ya está lleno."));
             }
             wait_release();
             need_full = 1;   /* la grilla de emotes pisó el lienzo: capa estatica de nuevo */
