@@ -21,6 +21,7 @@
 #else
 #include <ogc/lwp.h>
 #include "tv.h"
+#include "guard.h"
 #endif
 #include "auth.h"
 #include "oauth_config.h"
@@ -140,8 +141,24 @@ const char *auth_url(void){return link;}
 const char *auth_code(void){return ucode;}
 typedef struct{char data[16384];size_t n;} reply;
 static size_t write_reply(char*p,size_t s,size_t n,void*u){reply*r=u;size_t k=s*n;if(k>=sizeof(r->data)-r->n)return 0;memcpy(r->data+r->n,p,k);r->n+=k;r->data[r->n]=0;return k;}
-/* v1.7: *cancel (si no es NULL) corta el pedido en curso; lo mira curl en cada paso de progreso */
-static int cancel_cb(void*u,curl_off_t a,curl_off_t b,curl_off_t c,curl_off_t d){(void)a;(void)b;(void)c;(void)d;return *(const volatile int*)u?1:0;}
+/* v1.7: reloj monotono propio para el limite duro de cada pedido (en los tests de host el reloj de flow_millis es simulado) */
+static uint64_t req_millis(void){
+#ifdef AUTH_HOST_TEST
+ struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000+(uint64_t)(t.tv_nsec/1000000);
+#else
+ return ticks_to_millisecs(gettime());
+#endif
+}
+#define REQ_LIMIT_MS 10000   /* igual que CURLOPT_TIMEOUT: ningun pedido de login dura mas */
+/* Progreso de curl: *cancel (si no es NULL) corta el pedido en curso y, ademas, el limite duro monotono lo corta
+ * aunque el temporizador interno de curl no salte. Mantiene el latido del vigilante si corre en el hilo principal. */
+typedef struct{const volatile int*cancel;uint64_t deadline;}req_ctl;
+static int progress_cb(void*u,curl_off_t a,curl_off_t b,curl_off_t c,curl_off_t d){(void)a;(void)b;(void)c;(void)d;const req_ctl*k=u;
+#ifndef AUTH_HOST_TEST
+ guard_beat();
+#endif
+ if(k->cancel&&*k->cancel)return 1;
+ return req_millis()>=k->deadline?1:0;}
 static long request_c(const char *url,const char *body,int bearer,reply*r,const volatile int*cancel){
  memset(r,0,sizeof(*r));if(!sh_net_ready())return 0;CURL*c=curl_easy_init();if(!c)return 0;char err[CURL_ERROR_SIZE],authorization[TOKEN_MAX+32],client[160];sh_curl_common(c,err);
  curl_easy_setopt(c,CURLOPT_URL,url);curl_easy_setopt(c,CURLOPT_FOLLOWLOCATION,0L);
@@ -152,7 +169,8 @@ static long request_c(const char *url,const char *body,int bearer,reply*r,const 
 #endif
  curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,5L);curl_easy_setopt(c,CURLOPT_TIMEOUT,10L);curl_easy_setopt(c,CURLOPT_NOSIGNAL,1L);
  curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,write_reply);curl_easy_setopt(c,CURLOPT_WRITEDATA,r);
- if(cancel){curl_easy_setopt(c,CURLOPT_NOPROGRESS,0L);curl_easy_setopt(c,CURLOPT_XFERINFOFUNCTION,cancel_cb);curl_easy_setopt(c,CURLOPT_XFERINFODATA,(void*)cancel);}
+ req_ctl ctl;ctl.cancel=cancel;ctl.deadline=req_millis()+REQ_LIMIT_MS;
+ curl_easy_setopt(c,CURLOPT_NOPROGRESS,0L);curl_easy_setopt(c,CURLOPT_XFERINFOFUNCTION,progress_cb);curl_easy_setopt(c,CURLOPT_XFERINFODATA,&ctl);
  struct curl_slist*h=NULL;h=curl_slist_append(h,"Accept: application/json");
  if(body){curl_easy_setopt(c,CURLOPT_POSTFIELDS,body);h=curl_slist_append(h,"Content-Type: application/x-www-form-urlencoded");}
  if(bearer){snprintf(authorization,sizeof(authorization),"Authorization: %s %s",bearer==2?"OAuth":"Bearer",token);h=curl_slist_append(h,authorization);
@@ -177,12 +195,25 @@ static pthread_t jb_th;
 #else
 static lwp_t jb_th=LWP_THREAD_NULL;
 #endif
+/* Prioridad del hilo: 60, por encima del decodificador de video (tvplayer pr_vid 52) y por debajo del bucle principal (64).
+ * Con 48 (R33) el decodificador, que con el directo detras del login usa toda la CPU que le deja el hilo principal, no lo
+ * dejaba correr: el pedido quedaba parado sin ejecutarse (ni CURLOPT_TIMEOUT ni el cancel se miran si el hilo no corre)
+ * y el login se trababa con el spinner hasta reiniciar. El hilo casi siempre espera a IOS, asi que no le quita CPU a la UI. */
+#define JB_PRIO 60
+#define JB_STUCK_MS (REQ_LIMIT_MS+3000)   /* ultimo recurso: si el hilo sigue mas que esto, se cortan sus sockets */
+static uint64_t jb_started;static int jb_killed;
 static void *jb_main(void*a){(void)a;job.http=request_c(job.url,job.body,0,&job.r,&jb_cancel);jb_done=1;return NULL;}
+/* corta los sockets del hilo de login (un recv/connect de IOS trabado vuelve con error y curl termina) */
+static void jb_kill(void){
+#ifndef AUTH_HOST_TEST
+ if(th_have&&!jb_done&&!jb_nothread&&jb_th!=LWP_THREAD_NULL)guard_kill_socks(jb_th);
+#endif
+ jb_killed=1;}
 static int th_create(void){
 #ifdef AUTH_HOST_TEST
  return pthread_create(&jb_th,NULL,jb_main,NULL)==0;
 #else
- return LWP_CreateThread(&jb_th,jb_main,NULL,NULL,128*1024,48)>=0;
+ return LWP_CreateThread(&jb_th,jb_main,NULL,NULL,128*1024,JB_PRIO)>=0;
 #endif
 }
 static void job_reap(void){   /* solo con el hilo ya terminado: no espera */
@@ -194,11 +225,11 @@ static void job_reap(void){   /* solo con el hilo ya terminado: no espera */
 #endif
  jb_nothread=0;th_have=0;
 }
-static void job_abort(void){jb_gen++;jb_cancel=1;nq_set=0;live_kind=0;if(th_have&&jb_done){job_reap();job.kind=0;}}
+static void job_abort(void){jb_gen++;jb_cancel=1;nq_set=0;live_kind=0;if(th_have&&jb_done){job_reap();job.kind=0;}else if(th_have)jb_kill();}
 static void job_pump(void){   /* lanza el pedido en cola cuando no queda hilo */
  if(th_have||!nq_set)return;
  nq_set=0;job.kind=nq.kind;job.gen=nq.gen;job.http=0;snprintf(job.url,sizeof(job.url),"%s",nq.url);snprintf(job.body,sizeof(job.body),"%s",nq.body);memset(&job.r,0,sizeof(job.r));
- memset(nq.body,0,sizeof(nq.body));jb_cancel=0;jb_done=0;th_have=1;jb_nothread=0;
+ memset(nq.body,0,sizeof(nq.body));jb_cancel=0;jb_done=0;th_have=1;jb_nothread=0;jb_started=req_millis();jb_killed=0;
  if(!th_create()){jb_nothread=1;job.http=request_c(job.url,job.body,0,&job.r,NULL);jb_done=1;}   /* sin hilo: se hace aca mismo */
 }
 static void job_submit(int kind,const char*url,const char*body){
@@ -303,6 +334,7 @@ static int begin_prepare(int app,char*url,size_t usz,char*b,size_t bsz){
  (void)app;snprintf(flow_cid,sizeof(flow_cid),"%s",cid);
 #endif
  device[0]=ucode[0]=link[0]=0;flow_active=0;poll_at_ms=0;b[0]=0;
+ snprintf(info,sizeof(info),T("Preparando QR de autorización..."));   /* la barra de estado no sigue diciendo "esperando..." del QR anterior */
 #ifdef WII_TWITCH_AUTH
  pair(b,bsz,"client_id",flow_cid);pair(b,bsz,"scopes",app?APP_SCOPES:SCOPES);
 #ifdef AUTH_MOCK
@@ -389,6 +421,7 @@ void auth_cancel(void){job_abort();verify_pending=0;}
 int auth_tick(void){
  if(verify_pending){verify_pending=0;return auth_ensure()?1:-1;}   /* un cuadro despues de recibir el token */
  int ret=0;
+ if(th_have&&!jb_done&&!jb_killed&&req_millis()-jb_started>=JB_STUCK_MS){jb_cancel=1;jb_kill();}   /* nunca queda un hilo colgado reteniendo la cola */
  if(th_have&&jb_done){
   int live=job.gen==jb_gen&&live_kind,kind=job.kind;long c=job.http;job_reap();
   if(live){live_kind=0;if(kind==JK_BEGIN)begin_apply(c,&job.r);else{ret=poll_apply(c,&job.r);if(ret==1)ret=0;}}   /* 1: token guardado, la cuenta se verifica en la proxima vuelta (verify_pending) */
