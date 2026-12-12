@@ -44,7 +44,7 @@ static void pts_claim_btn(int x, int y, int w, int h) {
     if (glyph) { hint_glyph(cx, y + h / 2, HG_A); cx += hint_glyph_w(HG_A) + 6; }
     pts_icon(cx + 6, y + h / 2, 6, busy ? 0x3A3A40 : (hov ? C_ACCENT_HI : C_ACCENT));
     gfx_text_fit(&font_small, cx + 18, y + (h - font_small.line_h) / 2 + 1, l, 0xFFFFFF, x + w - cx - 22);
-    if (!busy && ui_click(x, y, w, h)) points_claim();
+    if (ui_click(x, y, w, h) && !busy) points_claim();   /* ocupado: el clic igual se consume (si no, en pantalla completa alternaba la barra) */
 }
 static int pts_show_claim(void) { return points_visible() && (points_claimable() || points_claiming()); }
 static void draw_chat_panel(void) {

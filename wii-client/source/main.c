@@ -1908,11 +1908,16 @@ int main(int argc, char **argv) {
                boton con el puntero o A sin puntero (en pantalla completa, con la barra a la vista). Va antes que la
                encuesta: mientras se ve el boton del cofre, A (sin puntero) reclama; despues A vuelve a votar. */
             {
-                points_tick(!watching_vod && !watching_clip && auth_ready() && !auth_session_legacy());
+                points_tick(!watching_vod && !watching_clip && auth_ready() && !auth_session_legacy(), tp_state() == TP_PLAYING && !tp_paused());
                 const char *pt = points_take_toast();
                 if (pt) { ui_toast(pt); osd_t = gettime(); osd_vis = 1; fs_osd_was = -1; pts_force = 1; }
-                if ((d & WPAD_BUTTON_A) && !in_ptr.valid && !watching_vod && !watching_clip && points_claimable() &&
-                    (chat_layout() || osd_vis)) { points_claim(); d &= ~WPAD_BUTTON_A; osd_t = gettime(); pts_force = 1; }
+                /* El boton se ve mientras hay cofre o se esta reclamando: en los dos casos A (sin puntero) se consume, asi que
+                   machacar A durante el pedido no abre la encuesta ni alterna la barra. Solo reclama si todavia se puede. */
+                if ((d & WPAD_BUTTON_A) && !in_ptr.valid && !watching_vod && !watching_clip && points_visible() &&
+                    (points_claimable() || points_claiming()) && (chat_layout() || osd_vis)) {
+                    if (points_claimable()) points_claim();
+                    d &= ~WPAD_BUTTON_A; osd_t = gettime(); pts_force = 1;
+                }
                 static int pts_was = -1;
                 int pts_now = (points_visible() ? 1 : 0) | (points_claimable() ? 2 : 0) | (points_claiming() ? 4 : 0) | (int)((points_balance() & 0xFFFFF) << 3);
                 if (pts_now != pts_was) { pts_was = pts_now; pts_force = 1; fs_osd_was = -1; }
