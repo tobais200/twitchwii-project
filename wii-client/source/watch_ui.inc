@@ -14,15 +14,56 @@ static int social_btns(int x, int y, int w, int h, int right_align) {
     if (ui_button(x + w1 + 6, y, w2, h, l2, 0, BS_NORMAL, 0)) watch_social_pressed = 2;
     return w1 + w2 + 6;
 }
+/* v1.8: puntos del canal. Pastilla con el saldo (icono de anillo) y boton "Reclamar cofre" (puntero o A sin puntero). */
+static void pts_icon(int cx, int cy, int r, u32 bg) {
+    gfx_circle(cx, cy, r, C_ACCENT_HI, 255);
+    gfx_circle(cx, cy, r - 2, bg, 255);
+    gfx_circle(cx + r / 3, cy - r / 3, r / 3 > 1 ? r / 3 : 1, C_ACCENT_HI, 255);
+}
+static int pts_pill_w(void) {
+    char v[24]; long b = points_balance(); fmt_count(b > 2000000000L ? 2000000000 : (int)(b < 0 ? 0 : b), v, sizeof(v));
+    return gfx_text_w(&font_small, v) + 30;
+}
+/* saldo alineado a la derecha en xr; devuelve el ancho */
+static int pts_pill(int xr, int y, int h, u32 bg) {
+    char v[24]; long b = points_balance(); fmt_count(b > 2000000000L ? 2000000000 : (int)(b < 0 ? 0 : b), v, sizeof(v));
+    int w = gfx_text_w(&font_small, v) + 30, x = xr - w;
+    gfx_rrect(x, y, w, h, h / 2, gfx_mix(bg, 0xFFFFFF, 24), 255);
+    pts_icon(x + 12, y + h / 2, 6, gfx_mix(bg, 0xFFFFFF, 24));
+    gfx_text(&font_small, x + 23, y + (h - font_small.line_h) / 2 + 1, v, 0xFFFFFF);
+    return w;
+}
+static const char *pts_claim_label(void) { return points_claiming() ? T("Reclamando...") : T("Reclamar cofre"); }
+static int pts_claim_w(void) { return gfx_text_w(&font_small, pts_claim_label()) + 30 + (in_ptr.valid ? 0 : hint_glyph_w(HG_A) + 6); }
+static void pts_claim_btn(int x, int y, int w, int h) {
+    int busy = points_claiming(), hov = !busy && ui_hover(x, y, w, h);
+    const char *l = pts_claim_label();
+    int glyph = !in_ptr.valid && !busy, tw = gfx_text_w(&font_small, l), cw = tw + 18 + (glyph ? hint_glyph_w(HG_A) + 6 : 0);
+    int cx = x + (w - cw) / 2; if (cx < x + 6) cx = x + 6;
+    gfx_rrect(x, y, w, h, h / 2 > 8 ? 8 : h / 2, busy ? 0x3A3A40 : (hov ? C_ACCENT_HI : C_ACCENT), 255);
+    if (glyph) { hint_glyph(cx, y + h / 2, HG_A); cx += hint_glyph_w(HG_A) + 6; }
+    pts_icon(cx + 6, y + h / 2, 6, busy ? 0x3A3A40 : (hov ? C_ACCENT_HI : C_ACCENT));
+    gfx_text_fit(&font_small, cx + 18, y + (h - font_small.line_h) / 2 + 1, l, 0xFFFFFF, x + w - cx - 22);
+    if (!busy && ui_click(x, y, w, h)) points_claim();
+}
+static int pts_show_claim(void) { return points_visible() && (points_claimable() || points_claiming()); }
 static void draw_chat_panel(void) {
     static tchat_t msgs[24];
     int n = chat_get(msgs, 24), i, k;
     chat_anim_begin();   /* la lista de emotes animados se arma de nuevo */
     gfx_rect(CHAT_X, 0, CHAT_W, SCR_H, 0x18181B);
     gfx_rect(CHAT_X, 0, 1, SCR_H, 0x000000);
-    text_bold(&font_bold, CHAT_X + 14, 10, watching_vod ? T("Repetici\xc3\xb3n del chat") : T("Chat del stream"), 0xFFFFFF);
+    const char *head = watching_vod ? T("Repetici\xc3\xb3n del chat") : T("Chat del stream");
+    text_bold(&font_bold, CHAT_X + 14, 10, head, 0xFFFFFF);
+    if (!watching_vod && points_visible() && CHAT_X + 14 + gfx_text_w(&font_bold, head) + 8 < SCR_W - 10 - pts_pill_w())
+        pts_pill(SCR_W - 10, 8, 22, 0x18181B);   /* v1.8: saldo de puntos del canal */
     gfx_rect(CHAT_X + 10, 36, CHAT_W - 20, 1, 0x2C2C31);
     int top = watching_vod ? 40 : draw_poll_overlay();   /* encuesta activa: tapa solo la parte de arriba del chat */
+    pts_bw = 0;
+    if (!watching_vod && pts_show_claim()) {   /* v1.8: cofre */
+        pts_bx = CHAT_X + 8; pts_by = top + 2; pts_bw = CHAT_W - 16; pts_bh = 26;
+        pts_claim_btn(pts_bx, pts_by, pts_bw, pts_bh); top += 32;
+    }
     { int real = 0; for (i = 0; i < n; i++) if (!msgs[i].sys) real++;
       if (!real || !chat_connected()) {
         const char *st = chat_status()[0] ? chat_status() : T("Esperando mensajes...");
@@ -281,6 +322,16 @@ static void draw_osd(void) {
     gfx_text_fit(&font_small, tx, 31, c->title, C_DIM, SCR_W - tx - 170);
     ui_logo(SCR_W - MX - 28, 14, 28);
     if (gfx_widescreen()) text_bold(&font_bold, SCR_W - MX - 28 - 8 - gfx_text_w(&font_bold, "TwitchWii"), 18, "TwitchWii", C_ACCENT_HI);
+    if (!watching_vod && !watching_clip && points_visible()) {
+        /* v1.8: saldo y cofre a la izquierda del logo, en la fila del nombre (solo si entran sin pisar nada) */
+        int row_end = tx + nw + 8;
+        if (tp_state() == TP_PLAYING) row_end = tx + nw + 18 + gfx_text_w(&font_small, T("EN VIVO")) + 12 + gfx_text_w(&font_small, s) + 12;
+        int xr = SCR_W - MX - 28 - 12 - (gfx_widescreen() ? gfx_text_w(&font_bold, "TwitchWii") + 8 : 0);
+        int pw = pts_pill_w(), cw = pts_show_claim() ? pts_claim_w() : 0;
+        if (cw && xr - cw - 8 - pw >= row_end) { pts_pill(xr, 8, 22, 0x000000); pts_claim_btn(xr - pw - 8 - cw, 8, cw, 22); }
+        else if (cw && xr - cw >= row_end) pts_claim_btn(xr - cw, 8, cw, 22);
+        else if (!cw && xr - pw >= row_end) pts_pill(xr, 8, 22, 0x000000);
+    }
     draw_ctrl_bar(0, OSD_BOT, SCR_W, 26, 1);
     int hy = OSD_BOT + 26;
     if (!ui_toast_visible()) {

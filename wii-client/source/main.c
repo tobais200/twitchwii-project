@@ -30,7 +30,10 @@
 #include "dlog.h"
 #include "social.h"
 #include "mem2.h"
-static int chat_write_pressed,watch_social_pressed;
+#include "points.h"
+static int chat_write_pressed,watch_social_pressed,pts_force;
+static int pts_bx,pts_by,pts_bw,pts_bh;   /* v1.8: boton del cofre en la columna del chat (ultimo cuadro) */
+static int pts_btn_hit(int x,int y){return pts_bw>0&&x>=pts_bx&&x<pts_bx+pts_bw&&y>=pts_by&&y<pts_by+pts_bh;}
 
 /* ---------------------------------------------------------------- layout de la interfaz nueva (640/854x480) */
 #define TOP_H    52
@@ -726,6 +729,7 @@ static void start_watch(void) {
     if(auth_due())auth_ensure();
     watch_details = k_chat_on; watch_chat_started = watch_details;
     if (watch_chat_started) { chat_start(pinfo.slug); poll_start(pinfo.slug); }
+    points_set_channel(pinfo.slug);   /* v1.8: saldo de puntos y cofre (hilo propio, primer pedido a los ~4 s) */
     playing = 1;
     screen = SCR_WATCH;
     osd_t = gettime();
@@ -744,7 +748,7 @@ static void start_vod(int i) {
     tp_set_vod(1);
     tp_set_limits(360, "");
     tp_play(url, VM_AUTO);
-    chat_stop();
+    chat_stop(); points_stop();
     watch_details = k_chat_on; watch_chat_started = watch_details;   /* v1.6: repeticion del chat del VOD */
     if (watch_chat_started) chat_replay_start(pvod.id);
     playing = 1;
@@ -753,7 +757,7 @@ static void start_vod(int i) {
     LOG("play vod %s direct=%d",pvod.id,!k_server[0]);
 }
 
-static void stop_watch(void) { poll_stop(); chat_stop(); tp_stop(); playing = 0; thumbs_pause(0); }
+static void stop_watch(void) { points_stop(); poll_stop(); chat_stop(); tp_stop(); playing = 0; thumbs_pause(0); }
 
 static const char *clip_period_name(int p) { return p == 0 ? T("24 horas") : p == 1 ? T("7 d\xc3\xad" "as") : p == 2 ? T("30 d\xc3\xad" "as") : T("Todo el tiempo"); }
 static void load_clips(int force) {
@@ -1097,7 +1101,7 @@ static int poll_handle(u32 *d, const char *slug) {
     if (poll_sel < 0) poll_sel = 0;
     if (*d & WPAD_BUTTON_UP) { if (poll_sel > 0) poll_sel--; *d &= ~WPAD_BUTTON_UP; }
     if (*d & WPAD_BUTTON_DOWN) { if (poll_sel < p.n - 1) poll_sel++; *d &= ~WPAD_BUTTON_DOWN; }
-    if ((*d & WPAD_BUTTON_A) && (!in_ptr.valid || (in_ptr.x >= CHAT_X && in_ptr.y < SCR_H - 84))) {   /* interfaz nueva: el puntero sobre los controles no vota */
+    if ((*d & WPAD_BUTTON_A) && (!in_ptr.valid || (in_ptr.x >= CHAT_X && in_ptr.y < SCR_H - 84 && !pts_btn_hit(in_ptr.x, in_ptr.y)))) {   /* interfaz nueva: el puntero sobre los controles (o el cofre, v1.8) no vota */
         char opt[64];
         snprintf(opt, sizeof(opt), "%s", p.choice[poll_sel]);
         *d &= ~WPAD_BUTTON_A;
@@ -1900,6 +1904,19 @@ int main(int argc, char **argv) {
                 d &= ~(WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS | WPAD_BUTTON_1 | WPAD_BUTTON_2);
                 minus_go = 0;   /* el follow usa minus_go, no d; si no, - abre Seguir en un VOD */
             }
+            /* v1.8: puntos del canal. El hilo trae el saldo cada ~50 s; el cofre solo se reclama a mano:
+               boton con el puntero o A sin puntero (en pantalla completa, con la barra a la vista). Va antes que la
+               encuesta: mientras se ve el boton del cofre, A (sin puntero) reclama; despues A vuelve a votar. */
+            {
+                points_tick(!watching_vod && !watching_clip && auth_ready() && !auth_session_legacy());
+                const char *pt = points_take_toast();
+                if (pt) { ui_toast(pt); osd_t = gettime(); osd_vis = 1; fs_osd_was = -1; pts_force = 1; }
+                if ((d & WPAD_BUTTON_A) && !in_ptr.valid && !watching_vod && !watching_clip && points_claimable() &&
+                    (chat_layout() || osd_vis)) { points_claim(); d &= ~WPAD_BUTTON_A; osd_t = gettime(); pts_force = 1; }
+                static int pts_was = -1;
+                int pts_now = (points_visible() ? 1 : 0) | (points_claimable() ? 2 : 0) | (points_claiming() ? 4 : 0) | (int)((points_balance() & 0xFFFFF) << 3);
+                if (pts_now != pts_was) { pts_was = pts_now; pts_force = 1; fs_osd_was = -1; }
+            }
             /* La encuesta/QR solo si la columna del chat llevaba visible >=500 ms. */
             if (layout_grace && ticks_to_millisecs(gettime() - layout_grace) < 500)
                 d &= ~WPAD_BUTTON_A;
@@ -1936,7 +1953,8 @@ int main(int argc, char **argv) {
               { char tm[300], vm[200]; extern void tp_memstat(char *, int); thumbs_mem(tm, sizeof tm); tp_memstat(vm, sizeof vm); dlog("memoria: %s | %s", vm, tm); } } }
 #endif
             guard_where("watch: dibujo");
-            int wrote = watch_frame(d != 0 || seek_drag || (in_ptr.held & WPAD_BUTTON_A), wmoved);
+            int wrote = watch_frame(d != 0 || seek_drag || (in_ptr.held & WPAD_BUTTON_A) || pts_force, wmoved);
+            pts_force = 0;
             guard_where("watch: acciones");
             if(watching_clip||watching_vod){watch_social_pressed=0;chat_write_pressed=0;}
             if(watch_social_pressed||(minus_go||(d&WPAD_BUTTON_2))){int sub=watch_social_pressed?watch_social_pressed==2:!!(d&WPAD_BUTTON_2);watch_social_pressed=0;chat_stop();social_screen(pinfo.slug,sub);if(watch_chat_started)chat_start(pinfo.slug);thumbs_pause(1);fs_layout_was=fs_osd_was=-1;fs_last_pic=NULL;osd_t=gettime();curpic=NULL;continue;}

@@ -2,12 +2,12 @@
 <app version="1">
   <name>TwitchWii</name>
   <coder>tobais200</coder>
-  <version>1.7</version>
+  <version>1.8</version>
   <release_date>20261212</release_date>
   <short_description>Unofficial Twitch client for the Wii (requires IOS58)</short_description>
   <long_description>Watch Twitch live streams and videos on your Wii. Browse a live home grid and a category catalog, search for channels, open a channel page, play recent VODs, watch a channel's most popular clips, and use live chat (read anonymously, or write when signed in). An active channel poll is shown at the top of the chat with live results (read-only). Use the D-Pad to pick an option and A to open a QR code and vote on twitch.tv from your phone; the Wii does not vote.
 
-Sign in with a QR code at twitch.tv/activate. One sign-in is used for chat, followed channels and video, so the app uses your account benefits (Turbo, channel subscriptions, subscriber-only VODs). The session is saved on SD, or on USB if no SD is present, and can be refreshed or signed out from Settings. Follow and Subscribe open a QR code to the official Twitch page on your phone; the Wii does not make payments or change follows by itself. VODs start from the beginning; seek with the progress bar or skip 10 seconds back/forward with 1/2. The playback position is not remembered (no resume). Past broadcasts (VODs) show their original live chat as a replay synced to the playback position (+ toggles it; clips have no chat). 4:3 and 16:9 are supported.
+Sign in with a QR code at twitch.tv/activate. One sign-in is used for chat, followed channels and video, so the app uses your account benefits (Turbo, channel subscriptions, subscriber-only VODs). With that sign-in, live streams also show your channel points balance, and a Claim chest button appears when a bonus chest is available (it is only claimed when you press it). The session is saved on SD, or on USB if no SD is present, and can be refreshed or signed out from Settings. Follow and Subscribe open a QR code to the official Twitch page on your phone; the Wii does not make payments or change follows by itself. VODs start from the beginning; seek with the progress bar or skip 10 seconds back/forward with 1/2. The playback position is not remembered (no resume). Past broadcasts (VODs) show their original live chat as a replay synced to the playback position (+ toggles it; clips have no chat). 4:3 and 16:9 are supported.
 
 The interface is available in English, Spanish, French, German, Italian, Dutch, Portuguese (Brazil), Japanese, Simplified and Traditional Chinese, and Korean. It is picked from the console language and can be changed in Settings; the choice is saved on SD or USB.
 
