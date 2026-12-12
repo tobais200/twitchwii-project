@@ -12,6 +12,8 @@ const char *auth_status(void);
 const char *auth_url(void);
 const char *auth_code(void);
 int auth_begin(void);
+int auth_begin_app(void);   /* v1.7: login of the TwitchWii app (chat and Seguidos) */
+int auth_flow_app(void);    /* 1 = the screen shows the TwitchWii app login */
 int auth_poll(void);
 int auth_import_callback(const char *url);
 int auth_import_file(void);

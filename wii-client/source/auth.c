@@ -28,6 +28,8 @@
 #ifdef WII_TWITCH_AUTH
 #define SITE "Twitch"
 #define SCOPES "user:read:chat user:write:chat chat:read chat:edit user:read:follows user_read user_subscriptions"
+/* v1.7: second method, the TwitchWii developer app (public client, the one v1.6 used): chat and Seguidos only */
+#define APP_SCOPES "user:read:chat user:write:chat chat:read chat:edit user:read:follows"
 #define TOKEN_URL "https://id.twitch.tv/oauth2/token"
 #define USER_URL "https://api.twitch.tv/helix/users"
 #else
@@ -43,7 +45,7 @@
 #define USER_URL "http://127.0.0.1:8989/users"
 #endif
 #define TOKEN_MAX 2048
-static int follow_scope,chat_scope,no_expiry;static char user_id[32],chan_cache[64],chan_id[32];
+static int follow_scope,chat_scope,no_expiry,app_flow;static char user_id[32],chan_cache[64],chan_id[32];
 static char cid[129],relay[384],token[TOKEN_MAX],refresh[TOKEN_MAX],name[64];
 static char info[192]="Sin sesión",link[2048],ucode[80],device[512];
 static time_t expires,checked,pending_until,next_poll,retry_after,last_send;static int storage_failed;static int ready,interval=5;
@@ -228,9 +230,15 @@ again:
  if(c!=200||!auth_message_valid(name)){name[0]=0;if(saved_login[0])snprintf(name,sizeof(name),"%s",saved_login);snprintf(info,sizeof(info),T("No se pudo identificar la cuenta (HTTP %ld)"),c);free(r);return 0;}
  ready=1;retry_after=0;checked=sh_clock_now();if(strcmp(saved_login,name)&&!persist_tokens())storage_failed=1;snprintf(info,sizeof(info),storage_failed?T("Cuenta %s: ERROR SD, tokens solo en RAM"):T("Sesión: %s"),name);free(r);return 1;
 }
-int auth_begin(void){config();if(!auth_configured()){snprintf(info,sizeof(info),T("Versión sin configurar por el desarrollador"));return 0;}auth_logout();char b[1024]="";reply*r=calloc(1,sizeof(*r));if(!r)return 0;
+static int begin_flow(int app){config();if(!auth_configured()){snprintf(info,sizeof(info),T("Versión sin configurar por el desarrollador"));return 0;}auth_logout();char b[1024]="";
 #ifdef WII_TWITCH_AUTH
- pair(b,sizeof(b),"client_id",cid);pair(b,sizeof(b),"scopes",SCOPES);
+ app_flow=app;if(app)snprintf(cid,sizeof(cid),"%s",OAUTH_TWITCH_LEGACY_CLIENT_ID);
+#else
+ (void)app;
+#endif
+ reply*r=calloc(1,sizeof(*r));if(!r)return 0;
+#ifdef WII_TWITCH_AUTH
+ pair(b,sizeof(b),"client_id",cid);pair(b,sizeof(b),"scopes",app?APP_SCOPES:SCOPES);
 #ifdef AUTH_MOCK
  const char*url="http://127.0.0.1:8989/device";
 #else
@@ -253,10 +261,16 @@ int auth_begin(void){config();if(!auth_configured()){snprintf(info,sizeof(info),
  memset(r,0,sizeof(*r));free(r);if(!ok){device[0]=ucode[0]=link[0]=0;snprintf(info,sizeof(info),T("No se pudo obtener QR (HTTP %ld). Revisá red/configuración del desarrollador"),c);return 0;}
  flow_arm((unsigned)life);poll_at_ms=flow_millis()+(unsigned)interval*1000;snprintf(info,sizeof(info),T("Escaneá y autorizá con TU cuenta; esperando..."));return 1;
 }
+int auth_begin(void){return begin_flow(0);}
+#ifdef WII_TWITCH_AUTH
+/* v1.7: Twitch for TV QR = auth_begin (video uses the account); TwitchWii app login = auth_begin_app (chat and Seguidos) */
+int auth_begin_app(void){return begin_flow(1);}
+int auth_flow_app(void){return token[0]?auth_session_legacy():app_flow;}
+#endif
 int auth_poll(void){if(!device[0])return 0;if(flow_expired()){device[0]=link[0]=ucode[0]=0;flow_active=0;snprintf(info,sizeof(info),T("Código vencido: pulsá Nuevo QR"));return -1;}if(flow_millis()<poll_at_ms)return 0;poll_at_ms=flow_millis()+(unsigned)interval*1000;
  char b[2048]="";pair(b,sizeof(b),"device_code",device);
 #ifdef WII_TWITCH_AUTH
- pair(b,sizeof(b),"client_id",cid);pair(b,sizeof(b),"grant_type","urn:ietf:params:oauth:grant-type:device_code");pair(b,sizeof(b),"scopes",SCOPES);const char*url=TOKEN_URL;
+ pair(b,sizeof(b),"client_id",cid);pair(b,sizeof(b),"grant_type","urn:ietf:params:oauth:grant-type:device_code");pair(b,sizeof(b),"scopes",app_flow?APP_SCOPES:SCOPES);const char*url=TOKEN_URL;
 #else
  const char*url=kick_endpoint("token");
 #endif
@@ -269,14 +283,14 @@ int auth_poll(void){if(!device[0])return 0;if(flow_expired()){device[0]=link[0]=
 }
 int auth_import_callback(const char*u){(void)u;snprintf(info,sizeof(info),T("Esta versión usa QR público; no importa PKCE/códigos manuales"));return 0;}
 int auth_import_file(void){return auth_import_callback(NULL);}
-void auth_init(void){saved_login[0]=0;follow_scope=chat_scope=no_expiry=0;chan_cache[0]=chan_id[0]=0;user_id[0]=0;flow_active=0;poll_at_ms=0;ready=0;token[0]=refresh[0]=name[0]=device[0]=link[0]=ucode[0]=0;expires=checked=pending_until=next_poll=retry_after=last_send=0;storage_failed=0;config();
+void auth_init(void){saved_login[0]=0;follow_scope=chat_scope=no_expiry=app_flow=0;chan_cache[0]=chan_id[0]=0;user_id[0]=0;flow_active=0;poll_at_ms=0;ready=0;token[0]=refresh[0]=name[0]=device[0]=link[0]=ucode[0]=0;expires=checked=pending_until=next_poll=retry_after=last_send=0;storage_failed=0;config();
  /* PKCE state is not valid for public relay login. Do not read old RTCs. */
  erasefile("oauth-pending.txt");erasefile("oauth-callback.txt");erasefile("oauth-url.txt");char b[1024+2*TOKEN_MAX];
  if(readfile("oauth-tokens.txt",b,sizeof(b))){char stored[129]="",issuer[384]="",*save,*ln=strtok_r(b,"\r\n",&save);while(ln){char*eq=strchr(ln,'=');if(eq){*eq++=0;if(!strcmp(ln,"client_id"))snprintf(stored,sizeof(stored),"%s",eq);if(!strcmp(ln,"issuer"))snprintf(issuer,sizeof(issuer),"%s",eq);if(!strcmp(ln,"access_token")&&safe_value(eq,sizeof(token)))snprintf(token,sizeof(token),"%s",eq);if(!strcmp(ln,"refresh_token")&&safe_value(eq,sizeof(refresh)))snprintf(refresh,sizeof(refresh),"%s",eq);if(!strcmp(ln,"expires"))expires=(time_t)strtoll(eq,NULL,10);if(!strcmp(ln,"no_expiry"))no_expiry=atoi(eq)==1;if(!strcmp(ln,"login")&&strlen(eq)<sizeof(name)&&auth_message_valid(eq))snprintf(name,sizeof(name),"%s",eq);if(!strcmp(ln,"user_id")&&strlen(eq)<sizeof(user_id)&&strspn(eq,"0123456789")==strlen(eq))snprintf(user_id,sizeof(user_id),"%s",eq);}ln=strtok_r(NULL,"\r\n",&save);}
 #ifdef WII_TWITCH_AUTH
  int match=auth_configured()&&!strcmp(cid,stored);
  /* sesion de v1.6 (WiiStream): se sigue usando para el chat con su propio client id */
- if(!match&&auth_configured()&&!strcmp(stored,OAUTH_TWITCH_LEGACY_CLIENT_ID)){snprintf(cid,sizeof(cid),"%s",stored);match=1;}
+ if(!match&&auth_configured()&&!strcmp(stored,OAUTH_TWITCH_LEGACY_CLIENT_ID)){snprintf(cid,sizeof(cid),"%s",stored);match=1;app_flow=1;}
 #else
  int match=auth_configured()&&!strcmp(relay,issuer)&&!strcmp(cid,stored);
 #endif
