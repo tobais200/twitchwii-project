@@ -1,6 +1,16 @@
 # TwitchWii
 Unofficial Twitch client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams and recent VODs, play a channel's most popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Twitch-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on twitch.tv from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD) or a Homebrew Channel app. Since v1.4 it has a new 16:9 interface and runs on Wii, vWii (Wii U) and Wii mini (IOS58); see below.
 
+## What's new in v1.8
+
+Channel points on live streams. The Homebrew Channel app still lives in `apps/TwitchWii/`; the WAD (Title ID `TTVW`) replaces the earlier channel.
+
+- **Channel points balance.** While you watch a live stream signed in with the TV login, your points balance in that channel is shown on the player.
+- **Claim bonus chests by hand.** When a chest is ready, a button appears and you claim it with the pointer or A. It is never claimed automatically.
+- **Watch time.** The app now reports the minutes you watch to Twitch, so watching from the Wii counts towards points and chests.
+- **Small fixes.** Mashing A while a chest is being claimed no longer triggers other actions, the Japanese, Chinese and Korean texts are polished, and very large balances are shown correctly.
+- Version 1.8 in `meta.xml` and on screen.
+
 ## What's new in v1.7
 
 A second way to sign in and a smoother login screen. The Homebrew Channel app still lives in `apps/TwitchWii/`; the WAD (Title ID `TTVW`) replaces the earlier channel.
