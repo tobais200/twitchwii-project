@@ -287,7 +287,7 @@ static void disk_save_now(const char *url, const unsigned char *data, int n, con
     LWP_MutexUnlock(dmtx);
 }
 /* "KWA1" epoch(4) urllen(2) w(1) h(1) n(1) url delays(2*n) frames(n*w*h*2); n=0 = no animado */
-static void anim_name(const char *url, char *out, int sz) { char k[800]; snprintf(k, sizeof k, "anim:%s", url); snprintf(out, sz, "%s/%08x.anm", cache_dir, fnv(k)); }
+static void anim_name(const char *url, char *out, int sz) { char k[800]; snprintf(k, sizeof k, "anim:%.790s", url); snprintf(out, sz, "%s/%08x.anm", cache_dir, fnv(k)); }
 static int anim_disk_load(const char *url, kanim_t **out) {
     char fn[140]; unsigned char h[13]; int ok = 0;
     *out = NULL;
@@ -362,7 +362,7 @@ static void disk_sweep(void) {
         while ((e = readdir(d)) != NULL && n < 3000) {
             if (e->d_name[0] == '.') continue;
             n++;
-            snprintf(fn, sizeof(fn), "%s/%s", cache_dir, e->d_name);
+            snprintf(fn, sizeof(fn), "%s/%.80s", cache_dir, e->d_name);   /* los nombres del cache son cortos (hash hex) */
             FILE *f = fopen(fn, "rb"); unsigned char h[8]; int bad = 1; struct stat st;
             if (f) { if (fread(h, 1, 8, f) == 8 && (!memcmp(h, "KWC1", 4) || !memcmp(h, "KWA1", 4))) { long ep = ((long)h[4] << 24) | (h[5] << 16) | (h[6] << 8) | h[7]; bad = now - ep >= DISK_TTL || now - ep < -86400; } fclose(f); }
             if (!bad && !stat(fn, &st)) total += st.st_size;
@@ -599,10 +599,12 @@ static void *thread(void *a) {
             if (w->cap > 128 * 1024) { unsigned char *nb = realloc(w->buf, 128 * 1024); if (nb) { w->buf = nb; w->cap = 128 * 1024; } }
             usleep(50000); continue;
         }
+        int nlow = paused && tp_net_low();   /* v1.8.1: con el colchon del video bajo, los emotes del chat esperan (el selector no) */
         LWP_MutexLock(mtx);
         for (i = 0; i < NSLOT; i++) {
             slot_t *s = &slots[i];
             if (s->state != S_WANT) continue;
+            if (nlow && s->emote == 1) continue;
             if (paused && !(s->emote && (w->id == 0 || s->emote == 2))) continue;   /* durante el video solo emotes (los del selector, en paralelo) */
             if (s->emote == 1 && w->id != 0 && !paused) continue;   /* emotes del chat: siempre en un solo hilo */
             if (w->id >= NWORK_BASE && (s->emote != 2 || !burst || !net_ok_once || vlag)) continue;   /* r22: ni con el video atrasado */   /* v1.6: los hilos extra solo bajan emotes del selector */

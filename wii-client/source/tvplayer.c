@@ -61,6 +61,7 @@ static short *blk[NBLK];
 static double blk_pts[NBLK];
 static volatile int blk_state[NBLK];
 static volatile int play_next = 0, voice_on = 0, starved = 0;
+static volatile int n_starve = 0;   /* v1.8.1: cortes de audio (lo lee el hilo de red para bajar a 160p si se repiten) */
 static u64 starve_t = 0;
 static int wr_blk = 0, wr_fill = 0;
 static volatile double clk_pts = 0;
@@ -322,7 +323,7 @@ static void starve_note(void) {
        RESUME_BLK_MID. En VOD como antes (46 y despues 88). */
     if (vod_mode) resume_need = n >= 1 ? RESUME_BLK_BIG : RESUME_BLK;
     else if (SINVEL) resume_need = RESUME_BLK_BIG;
-    else resume_need = n >= 1 ? RESUME_BLK_MID : RESUME_BLK;
+    else resume_need = n >= 2 ? RESUME_BLK_BIG : n >= 1 ? RESUME_BLK_MID : RESUME_BLK;   /* v1.8.1: 3er corte en 90 s -> 3,75 s de colchon (antes 2,8 s para siempre: un corte cada ~20 s con la red justa) */
 }
 #define RESUME_TIMEOUT_MS() (resume_need > RESUME_BLK ? 7000 : 4000)
 static void voice_cb(s32 v) {
@@ -349,7 +350,7 @@ static void voice_cb(s32 v) {
 #ifdef HOME_DEMO
         if (!starved) ps_starve++;
 #endif
-        if (!starved) { starve_t = gettime(); starve_note(); }
+        if (!starved) { starve_t = gettime(); starve_note(); if (!paused) n_starve++; }
         starved = 1;
     }
 }
@@ -1128,6 +1129,11 @@ static void *net_thread_body(void *arg) {
     u64 cpu_t = 0, behind_t = 0, end_t = 0;
     long long next_seq = -1, last_end = -1;
     int last_short_ad = 0;
+    /* v1.8.1: rendimiento de la red y cortes de audio repetidos (ver mas abajo) */
+#define GP_N 6       /* segmentos en la ventana (~12 s) */
+#define GP_PCT 90    /* % del tiempo real que la red puede pasar bajando (lista + segmentos) antes de bajar a 160p */
+    u32 gp_busy[GP_N], gp_dur[GP_N], gp_list_ms = 0; int gp_i = 0, gp_n = 0;   /* gp_list_ms: lo que tardo la ultima lista que respondio */
+    u64 st_hist[3] = { 0, 0, 0 }; int st_hi = 0, st_seen = n_starve;
     (void)arg;
     nc = curl_easy_init();
     if (!nc) { snprintf(perr, sizeof(perr), T("No se pudo iniciar libcurl.")); pstate = TP_ERROR; net_eof = 1; return NULL; }
@@ -1227,6 +1233,7 @@ static void *net_thread_body(void *arg) {
                 lok = fetch_list_h(lurl, url, &m, ltmo, hms);
             } else lok = fetch_list(lurl, &m);
         }
+        if (!vod_mode && lok) gp_list_ms = ticks_to_millisecs(gettime() - lt0);
         if (!lok) {
             if (abort_req) break;
             /* 403/401/404 en la lista: casi siempre token vencido -> renovar. r19: en vivo, timeouts (sin codigo) recien al 4to seguido
@@ -1337,6 +1344,16 @@ static void *net_thread_body(void *arg) {
                 dlog("vod: buscar %.1f s -> segmento %d (%.1f s), descartar %.1f s", want, k, t, skip_rel);
             }
         }
+        {   /* v1.8.1: 3 cortes de audio en 2 min en vivo (sin contar pausas) = la Wii no llega con esta calidad (red o CPU): 160p */
+            int ns = n_starve;
+            u64 now = gettime();
+            while (st_seen != ns) { st_seen++; if (!(unpause_t && ticks_to_millisecs(now - unpause_t) < 4000)) { st_hist[st_hi] = now; st_hi = (st_hi + 1) % 3; } }
+            if (!vod_mode && fallback_url[0] && !paused) {
+                int k, c = 0;
+                for (k = 0; k < 3; k++) if (st_hist[k] && ticks_to_millisecs(now - st_hist[k]) < 120000) c++;
+                if (c >= 3) { dlog("hls: 3 cortes de audio en 2 min -> 160p"); slow = 3; memset(st_hist, 0, sizeof st_hist); }
+            }
+        }
         int got = 0, need_master = 0;
         for (i = (int)(next_seq - seq0); i < nseg && !abort_req; i++) {
             if (slow >= 3 && fallback_url[0]) break;
@@ -1379,7 +1396,9 @@ static void *net_thread_body(void *arg) {
                TLS + demux a prioridad 70-72) dejaban al decodificador sin CPU ~500 ms (hueco de video de 266 ms). Del 2do segmento de la tanda
                en adelante se deja respirar 200 ms al video y a la UI antes de cada pedido, pero solo con >= 1,5 s de audio en el anillo
                (36 bloques): con menos audio se baja a todo vapor, la prioridad es no cortar el sonido. */
-            if (!vod_mode && got >= 1 && has_video && has_audio && pstate == TP_PLAYING && full_blocks() >= 36) usleep(200000);
+            /* v1.8.1: el respiro solo con >= 6 s de colchon (audio + cola); antes con 1,5 s de audio: justo despues de un cuelgue, cuando hay que
+               rellenar, cada segmento de la tanda esperaba 200 ms (hasta ~1 s perdido) y en la Wii real eso terminaba en un segundo corte. */
+            if (!vod_mode && got >= 1 && has_video && has_audio && pstate == TP_PLAYING && full_blocks() * (double)BLKFR / 48000.0 + sq_dur >= 6.0) usleep(200000);
             resolve(base, seg_uri[i], segu, sizeof(segu));
             mem_t s;
             u64 ts0 = gettime();
@@ -1401,7 +1420,21 @@ static void *net_thread_body(void *arg) {
 #ifdef HOME_DEMO
                 dlog("seg %lld dur %.2f %u ms %d B%s", seq0 + i, seg_dur[i], (unsigned)ms, (int)s.n, seg_map[i] && strcmp(seg_map[i], cur_map) ? " (init distinto)" : "");
 #endif
-                if (fallback_url[0] && ms > (u32)(td * 850)) slow++; else slow = 0;
+                /* v1.8.1: antes "ms > td * 850" con td = TARGETDURATION. Twitch publica TARGETDURATION 5-6 con segmentos de 2 s, asi que
+                   el umbral era 4,25-5,1 s por segmento de 2 s: una red que tardaba 2,5 s en bajar 2 s de video (no alcanza) nunca bajaba
+                   a 160p y el audio se secaba cada pocos segundos para siempre. Ahora se compara con la duracion real del segmento. */
+                u32 dms = (u32)((seg_dur[i] > 0.2 ? seg_dur[i] : (double)td) * 1000.0);
+                if (fallback_url[0] && ms > dms * 85 / 100) slow++; else slow = 0;
+                if (!vod_mode) {   /* v1.8.1: ventana de rendimiento de los ultimos GP_N segmentos: lo que tardo cada segmento, mas la lista que
+                                      lo trajo (solo el primero de cada tanda; las listas de espera en el borde sin segmentos nuevos no cuentan) */
+                    gp_busy[gp_i] = ms + (got == 0 ? gp_list_ms : 0); gp_dur[gp_i] = dms;
+                    gp_i = (gp_i + 1) % GP_N; if (gp_n < GP_N) gp_n++;
+                    if (fallback_url[0] && gp_n == GP_N && pstate == TP_PLAYING && !paused) {
+                        u32 b = 0, dd = 0; int k;
+                        for (k = 0; k < GP_N; k++) { b += gp_busy[k]; dd += gp_dur[k]; }
+                        if ((u64)b * 100 > (u64)dd * GP_PCT) { dlog("hls: la red baja %u ms de video en %u ms (%u%%) -> 160p", dd, b, dd ? b * 100 / dd : 0); slow = 3; }
+                    }
+                }
                 if (!seg_map[i] && s.n >= 188 && s.d[0] != 0x47) {
                     /* buscar el primer byte de sincronia TS */
                     size_t o = 0;
@@ -1445,14 +1478,14 @@ static void *net_thread_body(void *arg) {
             dlog("hls: red/CPU lenta (td %d s) -> %dp", td, fallback_h);
             snprintf(url, sizeof(url), "%s", fallback_url);
             snprintf(variant_info, sizeof(variant_info), T("%dp (auto, liviano)"), fallback_h);
-            cur_h = fallback_h; fallback_url[0] = 0; slow = 0; n_downgrade++;
+            cur_h = fallback_h; fallback_url[0] = 0; slow = 0; n_downgrade++; gp_n = 0; gp_list_ms = 0;
             last_end = -1; end_t = 0; cpu_t = 0;
             if (lim_h && !lowq) lowq = 1;   /* al renovar la lista no volver a 360p (otro tiron de 8 s) */
             continue;
         }
         if (need_master) {
             dlog("hls: 3 segmentos seguidos fallaron (http %ld)", last_code);
-            seg_streak = 0;
+            seg_streak = 0; gp_n = 0; gp_list_ms = 0;
             if (!remaster(url, sizeof(url), "segmentos fallan") && abort_req) goto fail;
             next_seq = -1; last_end = -1; end_t = 0;
             continue;
@@ -1722,7 +1755,10 @@ static void drop_note(void) {
 }
 static void store_frame(AVFrame *f, double pts) {
     int k = -1, i, j;
-    u64 w0 = gettime(), w00 = w0;
+    u64 w0 = gettime();
+#ifdef HOME_DEMO
+    u64 w00 = w0;
+#endif
     while (!abort_req) {
         for (i = 0; i < NPIC; i++) if (pic_state[i] == P_FREE) { k = i; break; }
         if (k >= 0) break;
@@ -2217,6 +2253,18 @@ int tp_volume(void) { return volume; }
 int tp_has_video(void) { return has_video; }
 /* r22 (Ronda 25 nota 3): atraso del decodificador = reloj - PTS del ultimo paquete que tomo. Si el hilo de video se queda sin CPU (p. ej.
    las descargas del selector de emotes a prioridad 58) el PTS deja de avanzar y el atraso crece aunque no decodifique nada. */
+/* v1.8.1: el colchon del video esta bajo (cargando, audio seco o < 5 s de audio + cola, histeresis hasta 7 s). Las descargas de emotes del
+   chat esperan mientras tanto: en la Wii real comparten el Wi-Fi y la pila de red de IOS con los segmentos. */
+int tp_net_low(void) {
+    static int low = 0;
+    if (vod_mode == 2 || pstate == TP_IDLE || pstate == TP_ERROR || pstate == TP_ENDED || paused) { low = 0; return 0; }
+    if (pstate == TP_CONNECTING || pstate == TP_BUFFERING || starved) return 1;
+    if (!has_audio) return 0;
+    double c = full_blocks() * (double)BLKFR / 48000.0 + sq_dur;
+    if (low) { if (c >= 7.0) low = 0; }
+    else if (c < 5.0) low = 1;
+    return low;
+}
 int tp_video_lag_ms(void) {
     if (!has_video || paused || pstate != TP_PLAYING) return 0;
     double p = vdec_pts; int v = 0; double c = tp_clock(&v);

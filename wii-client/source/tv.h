@@ -18,7 +18,7 @@
 
 #include "clock_sync.h"
 
-#define TV_VERSION "1.8"
+#define TV_VERSION "1.8.1"
 #define TV_UA          "Mozilla/5.0 (Nintendo Wii; U; ; 3642; es) AppleWebKit/535.19 (KHTML, like Gecko) TwitchWii/" TV_VERSION
 #define TV_CFG_DIR     "sd:/apps/TwitchWii/"
 #define TV_APP_NAME    "TwitchWii"
@@ -316,7 +316,8 @@ void  tp_set_volume(int v);
 int   tp_volume(void);
 const tv_pic_t *tp_picture(void);
 int   tp_has_video(void);
-int   tp_video_lag_ms(void);   /* r22: cuanto va atrasado el decodificador de video respecto del reloj (0 si no aplica) */
+int   tp_video_lag_ms(void);
+int   tp_net_low(void);        /* v1.8.1: colchon del video bajo: las descargas de emotes del chat esperan */   /* r22: cuanto va atrasado el decodificador de video respecto del reloj (0 si no aplica) */
 int   tp_has_audio(void);
 int   tp_vmode(void);
 const char *tp_mode_text(void);
