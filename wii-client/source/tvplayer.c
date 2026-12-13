@@ -1423,7 +1423,9 @@ static void *net_thread_body(void *arg) {
                 /* v1.8.1: antes "ms > td * 850" con td = TARGETDURATION. Twitch publica TARGETDURATION 5-6 con segmentos de 2 s, asi que
                    el umbral era 4,25-5,1 s por segmento de 2 s: una red que tardaba 2,5 s en bajar 2 s de video (no alcanza) nunca bajaba
                    a 160p y el audio se secaba cada pocos segundos para siempre. Ahora se compara con la duracion real del segmento. */
-                u32 dms = (u32)((seg_dur[i] > 0.2 ? seg_dur[i] : (double)td) * 1000.0);
+                double sd = seg_dur[i];
+                if (!isfinite(sd) || sd <= 0.2 || sd > 60.0) sd = td;   /* EXTINF roto/infinito: TARGETDURATION (ya acotado a 1-20 s) */
+                u32 dms = (u32)(sd * 1000.0);                            /* <= 60000: dms * 85 no desborda */
                 if (fallback_url[0] && ms > dms * 85 / 100) slow++; else slow = 0;
                 if (!vod_mode) {   /* v1.8.1: ventana de rendimiento de los ultimos GP_N segmentos: lo que tardo cada segmento, mas la lista que
                                       lo trajo (solo el primero de cada tanda; las listas de espera en el borde sin segmentos nuevos no cuentan) */
@@ -2253,16 +2255,16 @@ int tp_volume(void) { return volume; }
 int tp_has_video(void) { return has_video; }
 /* r22 (Ronda 25 nota 3): atraso del decodificador = reloj - PTS del ultimo paquete que tomo. Si el hilo de video se queda sin CPU (p. ej.
    las descargas del selector de emotes a prioridad 58) el PTS deja de avanzar y el atraso crece aunque no decodifique nada. */
-/* v1.8.1: el colchon del video esta bajo (cargando, audio seco o < 5 s de audio + cola, histeresis hasta 7 s). Las descargas de emotes del
+/* v1.8.1: (solo en vivo) el colchon del video esta bajo (cargando, audio seco o < 5 s de audio + cola, histeresis hasta 7 s). Las descargas de emotes del
    chat esperan mientras tanto: en la Wii real comparten el Wi-Fi y la pila de red de IOS con los segmentos. */
+static int net_low_st = 0;   /* histeresis de tp_net_low; la leen y escriben varios hilos de miniaturas: solo con __atomic */
 int tp_net_low(void) {
-    static int low = 0;
-    if (vod_mode == 2 || pstate == TP_IDLE || pstate == TP_ERROR || pstate == TP_ENDED || paused) { low = 0; return 0; }
+    if (vod_mode || pstate == TP_IDLE || pstate == TP_ERROR || pstate == TP_ENDED || paused) { __atomic_store_n(&net_low_st, 0, __ATOMIC_RELAXED); return 0; }   /* solo en vivo */
     if (pstate == TP_CONNECTING || pstate == TP_BUFFERING || starved) return 1;
     if (!has_audio) return 0;
     double c = full_blocks() * (double)BLKFR / 48000.0 + sq_dur;
-    if (low) { if (c >= 7.0) low = 0; }
-    else if (c < 5.0) low = 1;
+    int low = __atomic_load_n(&net_low_st, __ATOMIC_RELAXED);
+    if (low ? c >= 7.0 : c < 5.0) { low = !low; __atomic_store_n(&net_low_st, low, __ATOMIC_RELAXED); }
     return low;
 }
 int tp_video_lag_ms(void) {
