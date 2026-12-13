@@ -48,8 +48,8 @@ void ui_begin(u32 down) { UI.down = down; UI.consumed = 0; busy_on = 0; anim++; 
    ui_hover anota su rectangulo; despues, al mover el puntero, ui_hover_sig() dice si la flecha entro o salio de alguna zona.
    Si no cambio nada, el reproductor mueve solo la flecha (22x32 px) en vez de rehacer el panel, el chat y la cache YUYV. */
 #define HREC_MAX 128
-static short hrec[HREC_MAX][4];
-static unsigned char hrec_trk[HREC_MAX];
+static short hrec[HREC_MAX][4] TW_MEM2_BSS("ui_hrec");          /* en MEM2 (solo se leen las hrec_n primeras) */
+static unsigned char hrec_trk[HREC_MAX] TW_MEM2_BSS("ui_hrec_trk");
 static int hrec_n = 0, hrec_on = 0, hrec_ovf = 0;
 static void hrec_add(int x, int y, int w, int h, int trk) {
     if (!hrec_on) return;

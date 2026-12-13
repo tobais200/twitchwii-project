@@ -1232,7 +1232,7 @@ static void draw_wait_pill(int cx, int cy) {
 #define PTR_BW 26
 #define PTR_BH 36
 static int ptr_bx = 0, ptr_by = 0, ptr_bv = 0;      /* donde quedo dibujada la flecha en el lienzo */
-static u32 ptr_save[PTR_BW * PTR_BH];               /* v1.8.2: lo que habia en el lienzo debajo de la flecha */
+static u32 ptr_save[PTR_BW * PTR_BH] TW_MEM2_BSS("ptr_save");   /* v1.8.2: lo que habia en el lienzo debajo de la flecha (3,7 KB, en MEM2) */
 static int ptr_sx = 0, ptr_sy = 0, ptr_sw = 0, ptr_sh = 0;
 static unsigned ptr_hsig = 0;                       /* v1.8.2: zonas de hover bajo la flecha en el ultimo redibujado completo */
 static int ptr_dirty = 0;                           /* v1.8.2: la flecha se movio en el lienzo y falta mostrarla */

@@ -844,7 +844,7 @@ void gfx_black_now(void) {
 void gfx_ui_cache_invalidate(void) { ui_cache_valid = 0; ui_gen++; xfb_gen[0] = xfb_gen[1] = 0; }
 void gfx_get_clip(int *x0, int *y0, int *x1, int *y1) { *x0 = cx0; *y0 = cy0; *x1 = cx1; *y1 = cy1; }
 /* v1.8.2: la flecha del reproductor se copia al XFB dentro de gfx_composite, antes del DCFlushRange y del cambio de XFB.
- * Antes se copiaba despues (gfx_overlay_canvas_rect), con el XFB ya en pantalla: la flecha parpadeaba sobre el video y
+ * Antes se copiaba despues del cambio de XFB (con el XFB ya en pantalla): la flecha parpadeaba sobre el video y
  * cada cuadro hacia un segundo DCFlushRange de todo el XFB (600 KB). */
 static int ov_x, ov_y, ov_w, ov_h, ov_on = 0;
 void gfx_set_overlay(int x, int y, int w, int h) { ov_x = x; ov_y = y; ov_w = w; ov_h = h; ov_on = w > 0 && h > 0; }
@@ -864,11 +864,23 @@ static void overlay_rect_to(u32 *dst, int x, int y, int w, int h, int *ry0, int 
     for (int i = 0; i < FB_W; i++) if (colmap1[i] >= x && colmap[i] < x + w) { if (i < c0) c0 = i; c1 = i + 1; }
     c0 &= ~1; c1 = (c1 + 1) & ~1; if (c1 > FB_W) c1 = FB_W;
     if (c1 <= c0 || f1 <= f0) return;
-    const u32 blk = rgb2yuyv(0, 0);
+    /* v1.8.2: transparencia por muestra, no por macropixel. Cada u32 del XFB son 2 pixeles (Y1 Cb Y2 Cr). Antes se copiaba el
+       macropixel entero si no era negro del todo: en el borde de la flecha (un pixel de flecha + uno de fondo) el pixel de fondo
+       salia negro (borde negro de 1 px). Ahora una muestra con Y = 0 (negro del lienzo = transparente) conserva la luma del
+       video, y el croma del par mezcla el del video con el de la flecha. Solo toca el rectangulo de la flecha (22x32). */
     for (int f = f0; f < f1; f++) {
         if (f + yoff >= fh) break;
         u32 *d = dst + (f + yoff) * stride + xoff, *s = uicache + f * (FB_W / 2);
-        for (int c = c0 / 2; c < c1 / 2; c++) if (s[c] != blk) d[c] = s[c];   /* solo la flecha: el fondo negro del lienzo deja ver el video */
+        for (int c = c0 / 2; c < c1 / 2; c++) {
+            u32 v = s[c];
+            int o1 = (v >> 24) != 0, o2 = ((v >> 8) & 255) != 0;
+            if (o1 && o2) { d[c] = v; continue; }
+            if (!o1 && !o2) continue;   /* fondo: queda el video */
+            u32 w = d[c];
+            u32 y1 = o1 ? (v & 0xFF000000u) : (w & 0xFF000000u), y2 = o2 ? (v & 0x0000FF00u) : (w & 0x0000FF00u);
+            u32 cb = ((((v >> 16) & 255) + ((w >> 16) & 255) + 1) >> 1) << 16, cr = ((v & 255) + (w & 255) + 1) >> 1;
+            d[c] = y1 | cb | y2 | cr;
+        }
     }
     *ry0 = f0; *ry1 = f1;
 }
@@ -998,28 +1010,4 @@ void gfx_blit_scaled_round(const u32 *p, int pw, int ph, int x, int y, int w, in
             canvas[yy*SCR_W+xx]=p[(j*ph/h)*pw+i*pw/w];
         }
     }
-}
-
-/* puntero en el reproductor: copia un rectangulo del lienzo (ya convertido a YUYV en uicache) encima del
- * cuadro compuesto, asi el video no lo tapa. Coordenadas del lienzo. */
-void gfx_overlay_canvas_rect(int x, int y, int w, int h) {
-    if (!uicache || !ui_cache_valid || w <= 0 || h <= 0) return;
-    u32 *dst = (u32 *)xfb[cur];
-    int stride = rmode->fbWidth / 2, fh = rmode->xfbHeight;
-    int yoff = (fh - SCR_H) / 2, xoff = (rmode->fbWidth - FB_W) / 4;
-    if (yoff < 0) yoff = 0;
-    if (xoff < 0) xoff = 0;
-    safe_maps();
-    int f0, f1; safe_rows(y, y + h, &f0, &f1);
-    int c0 = FB_W, c1 = 0;
-    for (int i = 0; i < FB_W; i++) if (colmap1[i] >= x && colmap[i] < x + w) { if (i < c0) c0 = i; c1 = i + 1; }
-    c0 &= ~1; c1 = (c1 + 1) & ~1; if (c1 > FB_W) c1 = FB_W;
-    if (c1 <= c0) return;
-    const u32 blk = rgb2yuyv(0, 0);
-    for (int f = f0; f < f1 && f < SCR_H; f++) {
-        if (f < 0 || f + yoff >= fh) continue;
-        u32 *d = dst + (f + yoff) * stride + xoff, *s = uicache + f * (FB_W / 2);
-        for (int c = c0 / 2; c < c1 / 2; c++) if (s[c] != blk) d[c] = s[c];   /* solo la flecha: el fondo negro del lienzo deja ver el video */
-    }
-    DCFlushRange(dst, VIDEO_GetFrameBufferSize(rmode));
 }

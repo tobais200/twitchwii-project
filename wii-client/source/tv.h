@@ -352,7 +352,6 @@ int    tp_quality(void);
 /* ---- video -> pantalla (gfx.c) ---- */
 void gfx_video_to_canvas(const tv_pic_t *p, int x, int y, int w, int h, int y0, int y1);
 void gfx_ui_cache_rows(int y0, int y1);
-void gfx_overlay_canvas_rect(int x, int y, int w, int h);
 void gfx_set_overlay(int x, int y, int w, int h);   /* v1.8.2: flecha encima del video, aplicada por gfx_composite antes de mostrar el XFB */
 void gfx_composite(const tv_pic_t *p, int vx, int vy, int vw, int vh, const unsigned char *rowsrc);
 extern int gfx_present_count;
