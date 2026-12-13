@@ -44,7 +44,43 @@ void ui_set_backdrop(void (*fn)(void)) {
 extern void tp_service(void);
 void ui_begin(u32 down) { UI.down = down; UI.consumed = 0; busy_on = 0; anim++; tp_service(); }   /* r21: vigilante del video tambien con menus abiertos */
 
+/* v1.8.2: zonas de hover del ultimo redibujado completo del reproductor. Mientras se dibuja (ui_hover_rec_begin/end) cada
+   ui_hover anota su rectangulo; despues, al mover el puntero, ui_hover_sig() dice si la flecha entro o salio de alguna zona.
+   Si no cambio nada, el reproductor mueve solo la flecha (22x32 px) en vez de rehacer el panel, el chat y la cache YUYV. */
+#define HREC_MAX 128
+static short hrec[HREC_MAX][4];
+static unsigned char hrec_trk[HREC_MAX];
+static int hrec_n = 0, hrec_on = 0, hrec_ovf = 0;
+static void hrec_add(int x, int y, int w, int h, int trk) {
+    if (!hrec_on) return;
+    if (hrec_n >= HREC_MAX) { hrec_ovf = 1; return; }
+    if (x < -32000) x = -32000;
+    if (y < -32000) y = -32000;
+    if (w > 32000) w = 32000;
+    if (h > 32000) h = 32000;
+    hrec[hrec_n][0] = x; hrec[hrec_n][1] = y; hrec[hrec_n][2] = w; hrec[hrec_n][3] = h; hrec_trk[hrec_n] = trk; hrec_n++;
+}
+void ui_hover_rec_begin(void) { hrec_n = 0; hrec_ovf = 0; hrec_on = 1; }
+void ui_hover_rec_end(void) { hrec_on = 0; }
+/* firma de las zonas que contienen el punto; *track = 1 si alguna sigue la posicion del puntero (o la tabla se lleno) */
+unsigned ui_hover_sig(int valid, int px, int py, int *track) {
+    unsigned h = 2166136261u;
+    *track = hrec_ovf;
+    if (!valid) return h ^ 0x9e3779b9u;
+    for (int i = 0; i < hrec_n; i++)
+        if (px >= hrec[i][0] && px < hrec[i][0] + hrec[i][2] && py >= hrec[i][1] && py < hrec[i][1] + hrec[i][3]) {
+            h = (h ^ (unsigned)(i + 1)) * 16777619u;
+            if (hrec_trk[i]) *track = 1;
+        }
+    return h;
+}
 int ui_hover(int x, int y, int w, int h) {
+    hrec_add(x, y, w, h, 0);
+    return in_ptr.valid && in_ptr.x >= x && in_ptr.x < x + w && in_ptr.y >= y && in_ptr.y < y + h;
+}
+/* como ui_hover, para zonas cuyo dibujo depende de la posicion exacta del puntero (barra de progreso del VOD) */
+int ui_hover_track(int x, int y, int w, int h) {
+    hrec_add(x, y, w, h, 1);
     return in_ptr.valid && in_ptr.x >= x && in_ptr.x < x + w && in_ptr.y >= y && in_ptr.y < y + h;
 }
 
@@ -88,7 +124,9 @@ void ui_logo(int x, int y, int s) {
 
 void ui_draw_cursor(void) {
     if (!in_ptr.valid) return;
-    int x = in_ptr.x, y = in_ptr.y;
+    ui_draw_cursor_at(in_ptr.x, in_ptr.y);
+}
+void ui_draw_cursor_at(int x, int y) {
     /* flecha propia: sombra + borde blanco + relleno de acento */
     gfx_tri(x + 2, y + 3, x + 2, y + 25, x + 18, y + 19, 0x000000);
     gfx_tri(x, y, x, y + 23, x + 17, y + 17, 0xFFFFFF);

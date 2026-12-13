@@ -135,7 +135,7 @@ static void draw_ctrl_bar(int x, int y, int w, int h, int fullscreen) {
     if (watching_vod) {
         /* progreso del VOD/clip: clic o arrastrar y soltar para ir a ese punto */
         double dur = tp_duration() > 0 ? tp_duration() : (pvod.length > 0 ? pvod.length : 0), pos = tp_position();
-        int bx = x + 10, bwid = w - 20, hov = dur > 0 && ui_hover(x, y - 5, w, 12);
+        int bx = x + 10, bwid = w - 20, hov = dur > 0 && ui_hover_track(x, y - 5, w, 12);   /* v1.8.2: la hora del punto sigue al puntero */
         if (hov && (UI.down & WPAD_BUTTON_A) && !UI.consumed) { seek_drag = 1; UI.consumed = 1; }
         if (seek_drag) {
             if (in_ptr.valid) { drag_frac = (in_ptr.x - bx) / (double)bwid; if (drag_frac < 0) drag_frac = 0; if (drag_frac > 1) drag_frac = 1; }

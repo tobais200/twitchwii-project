@@ -1217,12 +1217,48 @@ static void draw_wait_pill(int cx, int cy) {
    en movimiento el hilo principal se llevaba la CPU del decodificador y los FPS del stream caian. Ahora, si el puntero se mueve
    solo por encima del video (sin botones ni hover que cambie), se borra y se vuelve a dibujar solo la flecha (22x32 px) en el
    lienzo/cache y se compone el video como en cualquier cuadro nuevo. Sobre los paneles / la barra, el redibujo completo se
-   limita a ~25 por segundo. */
+   limita a ~25 por segundo.
+   v1.8.2: el hilo principal (prioridad 64) esta por encima del decodificador de video (52): todo lo que hace por el puntero se
+   lo saca al video. Quedaban tres agujeros:
+   - Sobre el chat, el panel de datos o las barras del OSD cada movimiento seguia rehaciendo TODO (chat con emotes, panel,
+     conversion YUYV de 480 filas y dos XFB completos) ~25 veces por segundo. Ahora la flecha es un sprite: se guarda lo que hay
+     debajo y se repone al moverla, en cualquier parte de la pantalla. Solo hay redibujo completo si la flecha entra o sale de
+     una zona de hover (ui_hover anota sus zonas en el redibujado completo: ui_hover_sig), en la barra de progreso del VOD
+     (la hora sigue al puntero) o arrastrando con A.
+   - Mientras esperaba ese redibujo (< 40 ms del anterior) el cuadro salia con "return 0" aunque hubiera un cuadro nuevo del
+     video: el video quedaba atado al ritmo del redibujo (tirones). Ahora el cuadro del video se muestra igual.
+   - Mover la flecha componia un cuadro extra en cada vuelta (~60 por segundo, el doble que el video a 30 fps). Ahora la flecha
+     viaja con el proximo cuadro del video, o a los ~30 ms si el video no avanza (pausa, buffer). */
+#define PTR_BW 26
+#define PTR_BH 36
 static int ptr_bx = 0, ptr_by = 0, ptr_bv = 0;      /* donde quedo dibujada la flecha en el lienzo */
-static void draw_ptr(void) {
-    if (in_ptr.valid) { gfx_noclip(); ui_draw_cursor(); ptr_bx = in_ptr.x; ptr_by = in_ptr.y; ptr_bv = 1; }
-    else ptr_bv = 0;
+static u32 ptr_save[PTR_BW * PTR_BH];               /* v1.8.2: lo que habia en el lienzo debajo de la flecha */
+static int ptr_sx = 0, ptr_sy = 0, ptr_sw = 0, ptr_sh = 0;
+static unsigned ptr_hsig = 0;                       /* v1.8.2: zonas de hover bajo la flecha en el ultimo redibujado completo */
+static int ptr_dirty = 0;                           /* v1.8.2: la flecha se movio en el lienzo y falta mostrarla */
+static u64 last_comp_t = 0;                         /* v1.8.2: ultimo cuadro compuesto del reproductor */
+static void ptr_lift(void) {   /* saca la flecha del lienzo (repone lo que habia debajo) */
+    if (!ptr_bv) return;
+    for (int j = 0; j < ptr_sh; j++) memcpy(canvas + (ptr_sy + j) * SCR_W + ptr_sx, ptr_save + j * ptr_sw, ptr_sw * 4);
+    ptr_bv = 0;
 }
+static void ptr_put(int x, int y) {   /* guarda lo de debajo y dibuja la flecha en (x, y) */
+    int x0 = x - 2, y0 = y - 2, x1 = x0 + PTR_BW, y1 = y0 + PTR_BH;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > SCR_W) x1 = SCR_W;
+    if (y1 > SCR_H) y1 = SCR_H;
+    ptr_sx = x0; ptr_sy = y0; ptr_sw = x1 > x0 ? x1 - x0 : 0; ptr_sh = y1 > y0 ? y1 - y0 : 0;
+    for (int j = 0; j < ptr_sh; j++) memcpy(ptr_save + j * ptr_sw, canvas + (ptr_sy + j) * SCR_W + ptr_sx, ptr_sw * 4);
+    gfx_noclip(); ui_draw_cursor_at(x, y);
+    ptr_bx = x; ptr_by = y; ptr_bv = 1;
+}
+static void draw_ptr(void) {   /* redibujado completo: el lienzo es nuevo, lo guardado antes ya no vale */
+    ptr_bv = 0;
+    if (in_ptr.valid) ptr_put(in_ptr.x, in_ptr.y);
+}
+static void ptr_hsig_take(void) { int t; ptr_hsig = ui_hover_sig(in_ptr.valid, in_ptr.x, in_ptr.y, &t); }
+static void ptr_overlay(void) { if (ptr_bv) gfx_set_overlay(ptr_bx - 1, ptr_by - 1, 22, 32); }   /* encima del video, dentro de gfx_composite */
 static int ptr_pending = 0;
 static u64 ptr_last_full = 0;
 static int watch_frame(int input, int ptrmv) {
@@ -1236,22 +1272,23 @@ static int watch_frame(int input, int ptrmv) {
     int lay = chat_layout();
     if (lay != fs_layout_was) { fs_layout_was = lay; fs_osd_was = -1; fs_chat_gen = -1; fs_last_pic = NULL; fs_last_osd = 0; input = 1; }
     if ((ptrmv || ptr_pending) && !input) {
-        int vw0 = lay ? CHAT_X : SCR_W, vh0 = lay ? CHAT_X * 9 / 16 : SCR_H, y0 = lay ? 0 : OSD_TOP, y1 = lay ? vh0 : OSD_BOT;
-        int vis = pic && tp_has_video() && in_ptr.valid && ptr_bv && (lay || ticks_to_millisecs(now - osd_t) < 5000 || tp_paused());
-#define PTR_IN(x, y) ((x) - 2 >= 0 && (y) - 2 >= y0 && (x) + 24 <= vw0 && (y) + 34 <= y1)
-        if (vis && PTR_IN(in_ptr.x, in_ptr.y) && PTR_IN(ptr_bx, ptr_by) && (lay || fs_osd_was == 1)) { pcur = 1; ptr_pending = 0; }
+        int trk = 0;
+        unsigned hs = ui_hover_sig(in_ptr.valid, in_ptr.x, in_ptr.y, &trk);
+        int drag = seek_drag || (in_ptr.held & WPAD_BUTTON_A);   /* arrastrando (progreso / volumen): el dibujo sigue al puntero */
+        int osd_on = ticks_to_millisecs(now - osd_t) < 5000 || tp_state() != TP_PLAYING || tp_paused();
+        int vis = pic && tp_has_video() && in_ptr.valid && ptr_bv && (lay || (osd_on && fs_osd_was == 1));
+        if (vis && !trk && !drag && hs == ptr_hsig) { pcur = 1; ptr_pending = 0; }
         else if (ticks_to_millisecs(now - ptr_last_full) >= 40) { input = 1; ptr_pending = 0; }
-        else { ptr_pending = 1; return 0; }
+        else ptr_pending = 1;   /* v1.8.2: sin "return 0": el cuadro del video sale igual y la interfaz se rehace en una vuelta proxima */
     }
     if (pcur) {
-        int ox = ptr_bx, oy = ptr_by;
-        gfx_noclip();
-        gfx_rect(ox - 2, oy - 2, 26, 36, 0x000000);
-        draw_ptr();
-        int nx = in_ptr.x < ox ? in_ptr.x : ox, ny = in_ptr.y < oy ? in_ptr.y : oy;
-        int mx = (in_ptr.x > ox ? in_ptr.x : ox) + 24, my = (in_ptr.y > oy ? in_ptr.y : oy) + 34;
-        gfx_ui_mark_rect(nx - 2, ny - 2, mx, my);
+        int ox0 = ptr_sx, oy0 = ptr_sy, ox1 = ptr_sx + ptr_sw, oy1 = ptr_sy + ptr_sh;
+        ptr_lift();
+        ptr_put(in_ptr.x, in_ptr.y);
+        gfx_ui_mark_rect(ox0, oy0, ox1, oy1);
+        gfx_ui_mark_rect(ptr_sx, ptr_sy, ptr_sx + ptr_sw, ptr_sy + ptr_sh);
         gfx_ui_commit_rows();
+        ptr_dirty = 1;
     }
     if (input) ptr_last_full = now;
     if (lay) {
@@ -1262,6 +1299,7 @@ static int watch_frame(int input, int ptrmv) {
         int dt=ticks_to_millisecs(now-fs_last_osd);
         int ui_dirty=input||(g!=fs_chat_gen&&dt>=250)||dt>=(has?1000:100);
         if (ui_dirty) {
+            ptr_bv = 0;
             gfx_rect(0, 0, vw, vh, 0x000000);
             if (!has) {
                 const kimg_t *th = thumb_get(pinfo.thumb);
@@ -1276,21 +1314,37 @@ static int watch_frame(int input, int ptrmv) {
                     else draw_wait_pill(vw / 2, vh / 2); }
                 else gfx_text_c(&font_small, vw / 2, vh / 2, tp_error(), C_LIVE);
             }
+            ui_hover_rec_begin();
             draw_info_panel(vh);
             draw_chat_panel();
+            ui_hover_rec_end();
             draw_ptr();   /* puntero del reproductor (el de siempre, violeta Twitch) */
+            ptr_hsig_take();
             gfx_ui_cache_rows(0, SCR_H);
             fs_chat_gen = g; fs_last_osd = now;
         }
         /* emotes animados: sólo sus filas, sin redibujar el panel (<=12,5 cuadros/s) */
         anim_strain_update();   /* v1.3 */
-        int anim = !ui_dirty && chat_anim_tick() > 0;
+        int anim = 0;
+        if (!ui_dirty) {
+            /* v1.8.2: con la flecha sobre el chat se saca del lienzo mientras se animan los emotes y se vuelve a poner encima
+               (si no, lo guardado debajo de la flecha quedaria con un cuadro viejo del emote) */
+            int lift = ptr_bv && ptr_sx + ptr_sw > CHAT_X, bx = ptr_bx, by = ptr_by;
+            if (lift) ptr_lift();
+            anim = chat_anim_tick() > 0;
+            if (lift) {
+                ptr_put(bx, by);
+                if (anim) { gfx_ui_mark_rect(ptr_sx, ptr_sy, ptr_sx + ptr_sw, ptr_sy + ptr_sh); gfx_ui_commit_rows(); }
+            }
+        }
         int newpic = has && (pic != fs_last_pic || pic->pts != fs_last_pts);
-        if (!newpic && !ui_dirty && !anim && !pcur) return 0;
+        /* v1.8.2: la flecha sola no compone un cuadro extra: espera al proximo cuadro del video o a ~30 ms sin video nuevo */
+        if (!newpic && !ui_dirty && !anim && (!ptr_dirty || ticks_to_millisecs(now - last_comp_t) < 30)) return 0;
         if (has) { fs_last_pic = pic; fs_last_pts = pic->pts; }
         memset(rowsrc, 1, sizeof(rowsrc));
+        ptr_overlay();
         gfx_composite(has ? pic : NULL, 0, 0, vw, vh, rowsrc);
-        if (in_ptr.valid) gfx_overlay_canvas_rect(in_ptr.x - 1, in_ptr.y - 1, 22, 32);
+        ptr_dirty = 0; last_comp_t = gettime();
         return 1;
     }
     int vw = SCR_W, vh = wide ? SCR_H : 360, vy = (SCR_H - vh) / 2;
@@ -1299,6 +1353,7 @@ static int watch_frame(int input, int ptrmv) {
     if (!pic || !tp_has_video()) {
         if (!input && ticks_to_millisecs(now - fs_last_full) < 33) return 0;
         fs_last_full = now;
+        ptr_bv = 0;
         gfx_clear(0x000000);
         const kimg_t *th = thumb_get(pinfo.thumb);
         if (th) { gfx_blit_scaled(th->px, th->w, th->h, 0, 60, SCR_W, 360); gfx_rect_a(0, 60, SCR_W, 360, 0, 150); }
@@ -1313,23 +1368,33 @@ static int watch_frame(int input, int ptrmv) {
             else if (tp_state() == TP_ENDED) { gfx_icon(IC_PLAY, SCR_W / 2, 230, 30, C_DIM); text_bold(&font_bold, SCR_W / 2 - gfx_text_w(&font_bold, tp_status()) / 2, 256, tp_status(), C_TEXT); }   /* fin: sin spinner */
             else draw_wait_pill(SCR_W / 2, 240);
         }
+        ui_hover_rec_begin();
         draw_osd();
+        ui_hover_rec_end();
         draw_ptr();
+        ptr_hsig_take();
         gfx_ui_cache_rows(0, SCR_H);
+        ptr_overlay();
         gfx_composite(NULL, 0, 0, 0, 0, NULL);
-        if (in_ptr.valid) gfx_overlay_canvas_rect(in_ptr.x - 1, in_ptr.y - 1, 22, 32);
+        ptr_dirty = 0; last_comp_t = gettime();
         fs_osd_was = -1;
         return 1;
     }
     int osd_dirty = 0;
-    if (osd && (osd != fs_osd_was || input || ticks_to_millisecs(now - fs_last_osd) >= 250)) {
+    /* v1.8.2: el OSD se rehace cada 1 s (como el panel del modo chat; antes cada 250 ms: mientras el puntero se mueve el OSD no se
+       oculta, y cada redibujo rehace las barras, su conversion YUYV y los dos XFB completos). Con un aviso en pantalla, 250 ms (se desvanece). */
+    if (osd && (osd != fs_osd_was || input || ticks_to_millisecs(now - fs_last_osd) >= (ui_toast_visible() ? 250 : 1000))) {
+        ptr_bv = 0;
         gfx_rect(0, 0, SCR_W, OSD_TOP, 0); gfx_rect(0, OSD_BOT, SCR_W, SCR_H - OSD_BOT, 0);
+        ui_hover_rec_begin();
         draw_osd();
-        if (osd && in_ptr.valid) {   /* tambien las filas del puntero si esta sobre el video del medio */
+        ui_hover_rec_end();
+        if (in_ptr.valid) {   /* tambien las filas del puntero si esta sobre el video del medio */
             gfx_rect(0, OSD_TOP, SCR_W, OSD_BOT - OSD_TOP, 0);   /* sin restos de la posicion anterior del puntero */
             draw_ptr();
             if (in_ptr.y + 32 > OSD_TOP && in_ptr.y - 1 < OSD_BOT) gfx_ui_cache_rows(in_ptr.y - 1, in_ptr.y + 32);
         }
+        ptr_hsig_take();
         gfx_ui_cache_rows(0, OSD_TOP);
         gfx_ui_cache_rows(OSD_BOT, SCR_H);
         fs_last_osd = now; osd_dirty = 1;
@@ -1337,12 +1402,14 @@ static int watch_frame(int input, int ptrmv) {
     if (osd != fs_osd_was) osd_dirty = 1;
     fs_osd_was = osd;
     int newpic = pic != fs_last_pic || pic->pts != fs_last_pts;
-    if (!newpic && !osd_dirty && !pcur) return 0;
+    /* v1.8.2: como en el modo chat, la flecha sola no compone un cuadro extra */
+    if (!newpic && !osd_dirty && (!(ptr_dirty && osd) || ticks_to_millisecs(now - last_comp_t) < 30)) return 0;
     fs_last_pic = pic; fs_last_pts = pic->pts;
     memset(rowsrc, 0, sizeof(rowsrc));
     if (osd) { memset(rowsrc, 2, OSD_TOP); memset(rowsrc + OSD_BOT, 2, SCR_H - OSD_BOT); }   /* v1.2: 2 tambien en 4:3 (con 1 la barra quedaba en negro) */
+    if (osd) ptr_overlay();
     gfx_composite(pic, 0, vy, vw, vh, rowsrc);
-    if (osd && in_ptr.valid) gfx_overlay_canvas_rect(in_ptr.x - 1, in_ptr.y - 1, 22, 32);
+    ptr_dirty = 0; last_comp_t = gettime();
     return 1;
 }
 
@@ -1971,7 +2038,12 @@ int main(int argc, char **argv) {
               { char tm[300], vm[200]; extern void tp_memstat(char *, int); thumbs_mem(tm, sizeof tm); tp_memstat(vm, sizeof vm); dlog("memoria: %s | %s", vm, tm); } } }
 #endif
             guard_where("watch: dibujo");
-            int wrote = watch_frame(d != 0 || seek_drag || (in_ptr.held & WPAD_BUTTON_A) || pts_force, wmoved);
+            /* v1.8.2: A mantenido ya no rehace toda la interfaz en cada vuelta (60 por segundo): solo al apretar/soltar; mientras se
+               arrastra, el movimiento rehace la interfaz con el limite de ~25 por segundo de watch_frame */
+            static int held_was = 0;
+            int held_now = (in_ptr.held & WPAD_BUTTON_A) != 0, held_edge = held_now != held_was;
+            held_was = held_now;
+            int wrote = watch_frame(d != 0 || held_edge || pts_force, wmoved);
             pts_force = 0;
             guard_where("watch: acciones");
             if(watching_clip||watching_vod){watch_social_pressed=0;chat_write_pressed=0;}

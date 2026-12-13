@@ -843,13 +843,42 @@ void gfx_black_now(void) {
 }
 void gfx_ui_cache_invalidate(void) { ui_cache_valid = 0; ui_gen++; xfb_gen[0] = xfb_gen[1] = 0; }
 void gfx_get_clip(int *x0, int *y0, int *x1, int *y1) { *x0 = cx0; *y0 = cy0; *x1 = cx1; *y1 = cy1; }
+/* v1.8.2: la flecha del reproductor se copia al XFB dentro de gfx_composite, antes del DCFlushRange y del cambio de XFB.
+ * Antes se copiaba despues (gfx_overlay_canvas_rect), con el XFB ya en pantalla: la flecha parpadeaba sobre el video y
+ * cada cuadro hacia un segundo DCFlushRange de todo el XFB (600 KB). */
+static int ov_x, ov_y, ov_w, ov_h, ov_on = 0;
+void gfx_set_overlay(int x, int y, int w, int h) { ov_x = x; ov_y = y; ov_w = w; ov_h = h; ov_on = w > 0 && h > 0; }
+/* copia los pixeles no negros del rectangulo del lienzo (ya en uicache) a dst; devuelve las filas del XFB tocadas */
+static void overlay_rect_to(u32 *dst, int x, int y, int w, int h, int *ry0, int *ry1) {
+    *ry0 = *ry1 = 0;
+    if (!uicache || !ui_cache_valid || w <= 0 || h <= 0) return;
+    int stride = rmode->fbWidth / 2, fh = rmode->xfbHeight;
+    int yoff = (fh - SCR_H) / 2, xoff = (rmode->fbWidth - FB_W) / 4;
+    if (yoff < 0) yoff = 0;
+    if (xoff < 0) xoff = 0;
+    safe_maps();
+    int f0, f1; safe_rows(y, y + h, &f0, &f1);
+    if (f0 < 0) f0 = 0;
+    if (f1 > SCR_H) f1 = SCR_H;
+    int c0 = FB_W, c1 = 0;
+    for (int i = 0; i < FB_W; i++) if (colmap1[i] >= x && colmap[i] < x + w) { if (i < c0) c0 = i; c1 = i + 1; }
+    c0 &= ~1; c1 = (c1 + 1) & ~1; if (c1 > FB_W) c1 = FB_W;
+    if (c1 <= c0 || f1 <= f0) return;
+    const u32 blk = rgb2yuyv(0, 0);
+    for (int f = f0; f < f1; f++) {
+        if (f + yoff >= fh) break;
+        u32 *d = dst + (f + yoff) * stride + xoff, *s = uicache + f * (FB_W / 2);
+        for (int c = c0 / 2; c < c1 / 2; c++) if (s[c] != blk) d[c] = s[c];   /* solo la flecha: el fondo negro del lienzo deja ver el video */
+    }
+    *ry0 = f0; *ry1 = f1;
+}
 void gfx_composite(const tv_pic_t *p, int vx, int vy, int vw, int vh, const unsigned char *rowsrc) {
     static int xm[FB_W];
 #ifdef KBD_BENCH
     u64 kb_ct0 = gettime();
 #endif
     if (!uicache || !ui_cache_valid) gfx_ui_cache_rows(0, SCR_H);
-    if (!uicache) { gfx_present(); return; }
+    if (!uicache) { ov_on = 0; gfx_present(); return; }
     int full=vw==SCR_W, wide=gfx_widescreen();
     /* UI coordinates are genuine 854x480 / 640x480 square-pixel coordinates.
        Only the final scanout is compressed into the fixed 640-pixel XFB. */
@@ -874,8 +903,11 @@ void gfx_composite(const tv_pic_t *p, int vx, int vy, int vw, int vh, const unsi
     if(rowsrc)for(int y=0;y<SCR_H;y++)sig=(sig^rowsrc[y])*16777619u;
     int partial=xfb_gen[cur]==ui_gen&&xfb_sig[cur]==sig&&p;
     xfb_gen[cur]=ui_gen;xfb_sig[cur]=sig;
+    int wy0=SCR_H,wy1=0;   /* v1.8.2: filas escritas (el DCFlushRange cubre solo esas) */
     if(partial&&pend_any[cur])for(int y=0;y<SCR_H&&y+yoff<h;y++)if(pend_c1[cur][y]>pend_c0[cur][y]){
         u32 *d=dst+(y+yoff)*stride+xoff;
+        if(y<wy0)wy0=y;
+        if(y+1>wy1)wy1=y+1;
         int src=rowsrc?rowsrc[rowmap[y]]:1,c0=pend_c0[cur][y]/2,c1=pend_c1[cur][y]/2;
         if(src)memcpy(d+c0,uicache+y*(FB_W/2)+c0,(c1-c0)*4);
         else for(int x=c0;x<c1;x++)d[x]=0x10801080;
@@ -885,6 +917,7 @@ void gfx_composite(const tv_pic_t *p, int vx, int vy, int vw, int vh, const unsi
     int y0=partial?ry:0,y1=partial?ry+rh:SCR_H;
     if(y0<0)y0=0;
     if(y1>SCR_H)y1=SCR_H;
+    if(y1>y0){if(y0<wy0)wy0=y0;if(y1>wy1)wy1=y1;}
     for(int y=y0;y<y1&&y+yoff<h;y++) {
         u32 *d=dst+(y+yoff)*stride+xoff;
         int src=rowsrc?rowsrc[rowmap[y]]:1;
@@ -902,7 +935,9 @@ void gfx_composite(const tv_pic_t *p, int vx, int vy, int vw, int vh, const unsi
             d[(rx+x)/2]=((u32)Y[s0]<<24)|((u32)U[s0>>1]<<16)|((u32)Y[s1]<<8)|V[s0>>1];
         }
     }
-    DCFlushRange(xfb[cur],VIDEO_GetFrameBufferSize(rmode));
+    if(ov_on){int o0,o1;overlay_rect_to(dst,ov_x,ov_y,ov_w,ov_h,&o0,&o1);if(o1>o0){if(o0<wy0)wy0=o0;if(o1>wy1)wy1=o1;}ov_on=0;}
+    if(wy1+yoff>h)wy1=h-yoff;
+    if(wy1>wy0)DCFlushRange((u8 *)dst+(wy0+yoff)*stride*4,(wy1-wy0)*stride*4);
     VIDEO_SetNextFramebuffer(xfb[cur]);VIDEO_Flush();
 #ifdef KBD_BENCH
     gfx_last_conv_us=(unsigned)ticks_to_microsecs(gettime()-kb_ct0);

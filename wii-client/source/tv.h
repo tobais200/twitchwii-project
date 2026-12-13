@@ -18,7 +18,7 @@
 
 #include "clock_sync.h"
 
-#define TV_VERSION "1.8.1"
+#define TV_VERSION "1.8.2"
 #define TV_UA          "Mozilla/5.0 (Nintendo Wii; U; ; 3642; es) AppleWebKit/535.19 (KHTML, like Gecko) TwitchWii/" TV_VERSION
 #define TV_CFG_DIR     "sd:/apps/TwitchWii/"
 #define TV_APP_NAME    "TwitchWii"
@@ -84,6 +84,11 @@ enum { BS_NORMAL = 0, BS_ACCENT, BS_GHOST, BS_ICON };
 int  ui_button(int x, int y, int w, int h, const char *label, int icon, int style, int focus);
 void ui_present(void);
 void ui_draw_cursor(void);
+void ui_draw_cursor_at(int x, int y);
+int  ui_hover_track(int x, int y, int w, int h);   /* v1.8.2 */
+void ui_hover_rec_begin(void);
+void ui_hover_rec_end(void);
+unsigned ui_hover_sig(int valid, int px, int py, int *track);
 void ui_set_backdrop(void (*fn)(void));
 void ui_backdrop_suspend(int on);
 void ui_backdrop(int dim);
@@ -348,6 +353,7 @@ int    tp_quality(void);
 void gfx_video_to_canvas(const tv_pic_t *p, int x, int y, int w, int h, int y0, int y1);
 void gfx_ui_cache_rows(int y0, int y1);
 void gfx_overlay_canvas_rect(int x, int y, int w, int h);
+void gfx_set_overlay(int x, int y, int w, int h);   /* v1.8.2: flecha encima del video, aplicada por gfx_composite antes de mostrar el XFB */
 void gfx_composite(const tv_pic_t *p, int vx, int vy, int vw, int vh, const unsigned char *rowsrc);
 extern int gfx_present_count;
 int  gfx_widescreen(void);
