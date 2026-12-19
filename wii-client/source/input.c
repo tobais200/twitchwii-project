@@ -10,6 +10,7 @@
 #include <ogc/lwp.h>
 #include <math.h>
 #include "tv.h"
+#include "wii_fx.h"
 #include "guard.h"
 
 static int kb_ok = 0;
@@ -167,6 +168,7 @@ u32 in_poll(void) {
     if (input_owner == LWP_THREAD_NULL) input_owner = LWP_GetSelf();
     if (LWP_GetSelf() != input_owner) return 0;
     guard_beat();
+    wii_fx_tick();
     u32 d, held;
     u64 now;
     WPAD_ScanPads();

@@ -145,15 +145,18 @@ static int tab_w(const char *t) { return gfx_text_w(&font_bold, t) + tab_pad; }
 static int tab_pill(int x, const char *t, int on) {
     int w = tab_w(t), h = 32, y = (TOP_H - h) / 2;
     int hov = ui_hover(x, y, w, h);
-    if (on) gfx_rrect(x, y, w, h, 9, 0x2C2C31, 255);
-    else if (hov) gfx_rrect(x, y, w, h, 9, 0x1F1F24, 255);
+    int ease = wii_fx_ease(wii_fx_rect_id(x, y, w, h), hov || on);
+    if (on) { gfx_rrect(x, y, w, h, 9, 0x302744, 255); wii_fx_gloss(x, y, w, h, 9, 34); gfx_rframe(x, y, w, h, 9, 1, C_ACCENT, 190); }
+    else if (ease > 0) { gfx_rrect(x, y, w, h, 9, 0x23232A, (ease * 235) / 255); wii_fx_gloss(x, y, w, h, 9, (ease * 26) / 255); }
     if (on) text_bold(&font_bold, x + tab_pad / 2, y + (h - font_bold.line_h) / 2 + 1, t, 0xFFFFFF);
     else gfx_text(&font_bold, x + tab_pad / 2, y + (h - font_bold.line_h) / 2 + 1, t, hov ? 0xFFFFFF : C_DIM);
     return ui_click(x, y, w, h);
 }
 static int topbar(void) {
     int act = TB_NONE, wide = gfx_widescreen(), i;
-    gfx_rect(0, 0, SCR_W, TOP_H, C_BG);
+    gfx_vgrad(0, 0, SCR_W, TOP_H, 0x1A1824, C_BG);
+    wii_fx_gloss(0, 0, SCR_W, TOP_H, 0, 20);
+    gfx_rect_a(0, TOP_H - 1, SCR_W, 1, C_ACCENT, 70);
     ui_logo(MX, 11, 30);
     int lx = MX + 38;
     if (wide) { text_bold(&font_title, lx, 11, "TwitchWii", 0xFFFFFF); lx += gfx_text_w(&font_title, "TwitchWii") + 2; }
@@ -226,12 +229,16 @@ static void card_thumb(const kstream_t *s, int x, int y, int w, int h) {
 static int draw_card(const kstream_t *s, int x, int y, int focus) {
     int hov = ui_hover(x - 5, y - 5, CW + 10, CH + 6);
     int on = hov || focus;
+    int ease = wii_fx_ease(wii_fx_rect_id(x, y, CW, CH), on);
+    int dy = (ease * 3 + 127) / 255;
+    int cy = y - dy;
     char v[24], l[120];
-    if (on) sel_tile(x - 6, y - 6, CW + 12, CH + 8);
-    card_thumb(s, x, y, CW, TH);
-    live_badge(x + 7, y + 7);
-    viewers_pill(x + 7, y + TH - 25, s->viewers, T(" espectadores"));
-    if (s->mature) { gfx_rrect(x + CW - 38, y + 7, 30, 18, 3, 0x000000, 190); text_bold(&font_small, x + CW - 33, y + 8, "+18", 0xFFFFFF); }
+    if (ease > 24) sel_tile(x - 6, cy - 6, CW + 12, CH + 8);
+    card_thumb(s, x, cy, CW, TH);
+    if (ease > 0) { wii_fx_gloss(x, cy, CW, TH, 6, (ease * 34) / 255); gfx_rframe(x - 2, cy - 2, CW + 4, TH + 4, 8, 2, C_ACCENT, ease); }
+    live_badge(x + 7, cy + 7);
+    viewers_pill(x + 7, cy + TH - 25, s->viewers, T(" espectadores"));
+    if (s->mature) { gfx_rrect(x + CW - 38, cy + 7, 30, 18, 3, 0x000000, 190); text_bold(&font_small, x + CW - 33, cy + 8, "+18", 0xFFFFFF); }
     int my = y + TH + 8;
     avatar(s, s->avatar, x + 2, my + 2, 30, 0);
     gfx_text_fit(&font_bold, x + 40, my - 1, s->title[0] ? s->title : T("(sin t\xc3\xadtulo)"), on ? 0xFFFFFF : C_TEXT, CW - 44);
@@ -304,17 +311,21 @@ static __attribute__((unused)) void shelf_name(int x, int y, int maxw, const cha
 static int cover_card(const tcat_t *c, int x, int y, int cw, int focus, int two_lines) {
     int ch = cw * 4 / 3, lab = two_lines ? 34 : 36, hit_h = ch + lab + 6;
     int hov = ui_hover(x - 5, y - 5, cw + 10, hit_h);
+    int ease = wii_fx_ease(wii_fx_rect_id(x, y, cw, ch), hov || focus);
+    int dy = (ease * 3 + 127) / 255;
+    int cy = y - dy;
     char v[24], l[48];
-    if (hov || focus) sel_tile(x - 6, y - 6, cw + 12, hit_h + 4);
+    if (ease > 24) sel_tile(x - 6, cy - 6, cw + 12, hit_h + 4);
     const kimg_t *im = thumb_get(c->boxart);
-    if (im) gfx_blit_scaled_round(im->px, im->w, im->h, x, y, cw, ch, 5);
+    if (im) gfx_blit_scaled_round(im->px, im->w, im->h, x, cy, cw, ch, 5);
     else {
-        gfx_vgrad(x, y, cw, ch, c->color, gfx_mix(c->color, 0, 160));
+        gfx_vgrad(x, cy, cw, ch, c->color, gfx_mix(c->color, 0, 160));
         char **ln; int n = ui_wrap(&font_bold, c->name, cw - 10, &ln), k;
-        for (k = 0; k < n && k < 4; k++) gfx_text_c(&font_bold, x + cw / 2, y + 16 + k * 18, ln[k], 0xFFFFFF);
+        for (k = 0; k < n && k < 4; k++) gfx_text_c(&font_bold, x + cw / 2, cy + 16 + k * 18, ln[k], 0xFFFFFF);
         for (k = 0; k < n; k++) free(ln[k]);
         free(ln);
     }
+    if (ease > 0) { wii_fx_gloss(x, cy, cw, ch, 5, (ease * 32) / 255); gfx_rframe(x - 2, cy - 2, cw + 4, ch + 4, 7, 2, C_ACCENT, ease); }
     gfx_text_fit(&font_small, x, y + ch + 4, c->name, (hov || focus) ? 0xFFFFFF : C_TEXT, cw + 6);
     if (c->viewers > 0) {   /* sin dato (o 0) no se muestra "0 espectadores" */
         fmt_count(c->viewers, v, sizeof(v)); snprintf(l, sizeof(l), T("%s espectadores"), v);

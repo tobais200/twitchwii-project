@@ -14,6 +14,7 @@
 #include <wiiuse/wpad.h>
 #include <ogc/lwp.h>
 #include "tv.h"
+#include "wii_fx.h"
 #include "emote_text.h"
 #include "guard.h"
 #include "mem2.h"
@@ -42,7 +43,7 @@ void ui_set_backdrop(void (*fn)(void)) {
 }
 
 extern void tp_service(void);
-void ui_begin(u32 down) { UI.down = down; UI.consumed = 0; busy_on = 0; anim++; tp_service(); }   /* r21: vigilante del video tambien con menus abiertos */
+void ui_begin(u32 down) { UI.down = down; UI.consumed = 0; busy_on = 0; anim++; wii_fx_tick(); tp_service(); }   /* r21: vigilante del video tambien con menus abiertos */
 
 /* v1.8.2: zonas de hover del ultimo redibujado completo del reproductor. Mientras se dibuja (ui_hover_rec_begin/end) cada
    ui_hover anota su rectangulo; despues, al mover el puntero, ui_hover_sig() dice si la flecha entro o salio de alguna zona.
@@ -87,21 +88,28 @@ int ui_hover_track(int x, int y, int w, int h) {
 int ui_click(int x, int y, int w, int h) {
     if (UI.consumed || !(UI.down & WPAD_BUTTON_A) || !ui_hover(x, y, w, h)) return 0;
     UI.consumed = 1;
+    wii_fx_play(WII_SFX_CLICK);
+    wii_fx_rumble(45);
     return 1;
 }
 
 int ui_button(int x, int y, int w, int h, const char *label, int icon, int style, int focus) {
     int hov = ui_hover(x, y, w, h);
+    int ease = wii_fx_ease(wii_fx_rect_id(x, y, w, h), hov || focus);
     int r = h / 2 > 10 ? 10 : h / 2;
     u32 bg = C_PANEL2, fg = C_TEXT;
     if (style == BS_ACCENT) bg = C_ACCENT;
     if (style == BS_GHOST) bg = C_PANEL;
     if (style == BS_ICON) r = h / 2;
     if (style == BS_ACCENT) fg = 0xFFFFFF;
-    if (hov || focus) bg = style == BS_ACCENT ? C_ACCENT_HI : gfx_mix(bg, 0xFFFFFF, 40);
+    if (ease > 0) {
+        u32 hot_bg = style == BS_ACCENT ? C_ACCENT_HI : gfx_mix(bg, 0xFFFFFF, 46);
+        bg = gfx_mix(bg, hot_bg, ease);
+    }
     if (hov && (in_ptr.held & WPAD_BUTTON_A)) { y += 1; }
     gfx_rrect(x, y, w, h, r, bg, 255);
-    if (focus) gfx_rframe(x - 2, y - 2, w + 4, h + 4, r + 2, 2, style == BS_ACCENT ? 0xFFFFFF : C_ACCENT, 255);
+    wii_fx_gloss(x, y, w, h, r, style == BS_ACCENT ? 44 : 20 + (ease * 18) / 255);
+    if (focus || ease > 12) gfx_rframe(x - 2, y - 2, w + 4, h + 4, r + 2, 2, style == BS_ACCENT ? 0xFFFFFF : C_ACCENT, focus ? 255 : (ease * 170) / 255);
     int tw = label && label[0] ? gfx_text_w(&font_bold, label) : 0;
     int isz = h * 9 / 20;
     int total = tw + (icon ? isz + (tw ? 8 : 0) : 0);
@@ -136,6 +144,7 @@ void ui_draw_cursor_at(int x, int y) {
 
 void ui_present(void) {
     gfx_noclip();
+    wii_fx_draw_transition();
     ui_draw_cursor();
     gfx_present();
 }

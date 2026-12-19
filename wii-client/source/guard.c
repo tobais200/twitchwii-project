@@ -27,6 +27,7 @@
 #include <ogc/lwp_watchdog.h>
 #include <ogc/machine/processor.h>
 #include <wiiuse/wpad.h>
+#include <asndlib.h>
 #include <sys/socket.h>
 #include "dlog.h"
 #include "guard.h"
@@ -147,8 +148,17 @@ __attribute__((weak)) void tp_guard(int level) { (void)level; }
 __attribute__((weak)) void tp_guard_info(char *o, int n) { if (n) o[0] = 0; }
 
 void gfx_black_now(void);
+
+/* v1.8.3: salidas de emergencia (RESET, HOME con el hilo principal trabado, salida lenta) y POWER no pasan por
+ * wii_fx_shutdown(): si caen dentro del pulso de vibracion de 45 ms o con un sonido de menu sonando, el mando
+ * podia quedar vibrando. Se cortan aca directamente, sin tocar el estado de wii_fx (otro hilo). */
+static void fx_stop_now(void) {
+    WPAD_Rumble(WPAD_CHAN_0, 0);
+    ASND_StopVoice(2);
+}
 void input_shutdown(void);
 static void emergency(const char *why) {
+    fx_stop_now();
     dlog("VIGILANTE UI: salida de emergencia (%s) trabado en '%s'", why, (const char *)g_where);
     g_flush_req = 1;
     for (int i = 0; i < 6 && g_flush_req; i++) usleep(100000);
@@ -167,6 +177,7 @@ static void *guard_thread(void *a) {
     while (1) {
         usleep(100000);
         if (g_power) {
+            fx_stop_now();
             dlog("VIGILANTE UI: boton POWER: apagando");
             g_flush_req = 1; for (int i = 0; i < 6 && g_flush_req; i++) usleep(100000);
             SYS_ResetSystem(SYS_POWEROFF, 0, 0);

@@ -26,6 +26,7 @@
 #include <fat.h>
 #include <curl/curl.h>
 #include "tv.h"
+#include "wii_fx.h"
 #include "guard.h"
 #include "dlog.h"
 #include "social.h"
@@ -1866,6 +1867,7 @@ int main(int argc, char **argv) {
     input_init();
     fat_ok = fatInitDefault();
     tp_init();
+    wii_fx_init();
     curl_global_init(CURL_GLOBAL_DEFAULT);
     { extern void sh_ca_init(void); sh_ca_init(); }   /* r22: lista de CA leida una sola vez (antes en cada conexion TLS) */
     i18n_init();               /* default: Wii system language (Spanish/French/German/Italian/Dutch), English otherwise */
@@ -1957,6 +1959,7 @@ int main(int argc, char **argv) {
         h_act = HA_NONE; s_act = 0; c_act = 0; b_act = 0; cl_act = 0; f_act = 0;
 
         if (screen == SCR_WATCH) {
+            wii_fx_set_watch(1);
 #ifdef AUTOTEST
             at_stats();
 #endif
@@ -2100,12 +2103,16 @@ int main(int argc, char **argv) {
             continue;
         }
 
+        wii_fx_set_watch(0);
+        if (last_screen >= 0 && last_screen != SCR_WATCH && screen != last_screen) wii_fx_start_transition();
+        if (d & WPAD_BUTTON_B) wii_fx_play(WII_SFX_BACK);
         strips_tick();   /* tiras del Inicio: pedido en segundo plano */
         u64 now = gettime();
         int moved = abs(in_ptr.x - last_px) + abs(in_ptr.y - last_py) >= 2 || in_ptr.valid != last_pv;
         int ms = ticks_to_millisecs(now - last_full);
-        int dirty = d || plus_go || minus_go || moved || (screen == SCR_HOME && home_anim) || scroll != scroll_t || bscroll != bscroll_t || fscroll != fscroll_t || (screen == SCR_SEARCH && s_vy != s_vy_t) || screen != last_screen || ms >= 250;
+        int dirty = d || plus_go || minus_go || moved || (screen == SCR_HOME && home_anim) || scroll != scroll_t || bscroll != bscroll_t || fscroll != fscroll_t || (screen == SCR_SEARCH && s_vy != s_vy_t) || screen != last_screen || ms >= 250 || wii_fx_animating();
         if (!dirty) { VIDEO_WaitVSync(); continue; }
+        wii_fx_frame_begin();
         thumbs_frame();
         if (screen == SCR_BROWSE || screen == SCR_FOLLOW) live_tab = 0;
         if (screen == SCR_HOME) { ui_set_backdrop(draw_home); draw_home(); }
@@ -2117,6 +2124,7 @@ int main(int argc, char **argv) {
         ui_present();
         last_full = now; last_px = in_ptr.x; last_py = in_ptr.y; last_pv = in_ptr.valid; last_screen = screen;
         if (UI.consumed) d &= ~WPAD_BUTTON_A;
+        else if ((d & WPAD_BUTTON_A) && !in_ptr.valid) { wii_fx_play(WII_SFX_CLICK); wii_fx_rumble(45); }
 
         int tb = 0;
         if (h_act >= 100) tb = h_act - 100;
@@ -2374,6 +2382,7 @@ int main(int argc, char **argv) {
     u32 ex_a = (u32)ticks_to_millisecs(gettime() - ex_t0);
     /* r19: primero el video (antes iba despues del chat): con el decodificador corriendo, el hilo del chat (prioridad 44) casi no
        tenia CPU para ver que tenia que terminar y chat_stop esperaba hasta ~1 s */
+    wii_fx_shutdown();
     tp_shutdown(); playing = 0;     /* v1.6: parada acotada del video (el join sin limite podia colgar la salida) */
     u32 ex_b = (u32)ticks_to_millisecs(gettime() - ex_t0);
     poll_stop(); chat_stop();
