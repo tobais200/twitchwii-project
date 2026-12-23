@@ -78,9 +78,12 @@ static void *body(void *a) {
     curl_easy_setopt(c, CURLOPT_TIMEOUT, 12L);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 16L * 1024);
-    int fails = 0;
+    int fails = 0, k;
     while (run) {
         while (run && paused) usleep(100000);
+        if (!run) break;
+        /* v1.8.4: con el colchon del vivo bajo, la consulta de la encuesta espera (comparte Wi-Fi y red de IOS con los segmentos) */
+        for (k = 0; k < 100 && run && !paused && !wake && tp_net_low(); k++) usleep(100000);
         if (!run) break;
         wake = 0;
         pbuf_t b = { NULL, 0 }; long code = 0;
@@ -90,7 +93,7 @@ static void *body(void *a) {
         if (run && r == CURLE_OK && code == 200 && b.d) { parse(b.d); fails = 0; }
         else if (run && ++fails == 3) dlog("encuesta: %d fallos (curl %d http %ld)", fails, (int)r, code);
         free(b.d);
-        int wait = cur.active ? 5000 : 15000, k;
+        int wait = cur.active ? 5000 : 15000;
         if (fails >= 3) wait = 30000;
         for (k = 0; k < wait / 100 && run && !paused && !wake; k++) usleep(100000);
     }

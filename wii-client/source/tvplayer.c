@@ -42,6 +42,7 @@
 #include <libavutil/opt.h>
 #include <libavutil/channel_layout.h>
 #include "aud_conv.h"
+#include "live_buf.h"
 #include "tv.h"
 #include "mem2.h"
 #include "guard.h"
@@ -57,6 +58,7 @@
 #define BLKFR     2048                    /* 42.7 ms por bloque */
 #define BLKBYTES  (BLKFR * 4)
 #define START_BLK 20                      /* ~0.85 s antes de empezar */
+static u64 first_pcm_t = 0;            /* v1.8.4: primer audio escrito (arranque del vivo) */
 enum { B_FREE = 0, B_FULL, B_QUEUED };
 static short *blk[NBLK];
 static double blk_pts[NBLK];
@@ -104,7 +106,7 @@ static volatile int blk_peak[NBLK];
 #define CUSH_STRONG_OFF 8.0
 #define CUSH_REC_ON  8.6
 #define CUSH_REC_OFF 9.6
-#define LIVE_START_S 11.0               /* empezar el vivo con >= 11 s de segmentos por delante (si la lista los tiene) */
+#define LIVE_START_S 13.0               /* empezar el vivo con >= 11 s de segmentos por delante (si la lista los tiene) */
 static volatile float blk_tempo[NBLK];
 static volatile float clk_tempo = 1.0f;
 static float wr_tempo = 1.0f;           /* tempo del audio que se esta escribiendo (hilo de demux) */
@@ -220,7 +222,9 @@ static seg_t *sq_head = NULL, *sq_tail = NULL;
    mem2_libre bajaba 25,6 -> 20,1 MB en 200 s (huecos que ningun segmento nuevo podia usar). Ahora los buffers de segmento (e init)
    vuelven a una lista y se reusan (el mas chico que alcance); solo se piden nuevos si ninguno alcanza. Se liberan al parar. */
 #define SP_HDR 32
-#define SP_KEEP 6
+#define SP_KEEP 8   /* v1.8.4: la cola en vivo guarda hasta 7 segmentos (antes 5) */
+#define SQ_LIVE_MAX 7
+#define SQ_LIVE_BYTES (10 * 1024 * 1024)   /* tope de bytes de la cola en vivo (antes 8 MB) */
 #define SP_MIN (256 * 1024)
 #define SP_GRAN (64 * 1024)
 static unsigned char *sp_fl[SP_KEEP]; static int sp_nf = 0;
@@ -325,6 +329,7 @@ static void starve_note(void) {
     if (vod_mode) resume_need = n >= 1 ? RESUME_BLK_BIG : RESUME_BLK;
     else if (SINVEL) resume_need = RESUME_BLK_BIG;
     else resume_need = n >= 2 ? RESUME_BLK_BIG : n >= 1 ? RESUME_BLK_MID : RESUME_BLK;   /* v1.8.1: 3er corte en 90 s -> 3,75 s de colchon (antes 2,8 s para siempre: un corte cada ~20 s con la red justa) */
+    if (!vod_mode && !SINVEL) resume_need = lb_resume_need(1, resume_need);   /* v1.8.4: en vivo siempre ~3,75 s desde el primer corte */
 }
 #define RESUME_TIMEOUT_MS() (resume_need > RESUME_BLK ? 7000 : 4000)
 static void voice_cb(s32 v) {
@@ -335,7 +340,7 @@ static void voice_cb(s32 v) {
        tiron por segmento): se espera el colchon de RESUME_BLK o, si el origen no entrega, 4 s con al menos 8 bloques */
     if (starved) {
         int fb = full_blocks();
-        if (fb < resume_need && !(fb >= 8 && ticks_to_millisecs(gettime() - starve_t) > RESUME_TIMEOUT_MS())) return;
+        if (!lb_resume_ready(!vod_mode && !SINVEL, fb, resume_need, (unsigned)ticks_to_millisecs(gettime() - starve_t), RESUME_TIMEOUT_MS(), net_eof)) return;   /* v1.8.4 */
     }
     if (blk_state[k] == B_FULL) {
         if (ASND_AddVoice(0, blk[k], BLKBYTES) == SND_OK) {
@@ -377,6 +382,7 @@ static void voice_reset(void) {
     play_next = 0; wr_blk = 0; wr_fill = 0; starved = 0; clk_valid = 0; alevel = 0;
     memset(starve_hist, 0, sizeof starve_hist); starve_hi = 0; resume_need = RESUME_BLK;
     clk_tempo = 1.0f; wr_tempo = 1.0f; aud_wr_pts = -1; dmx_ad = 0;
+    first_pcm_t = 0;
 }
 
 static int full_blocks(void) {
@@ -443,7 +449,7 @@ void tp_init(void) {
 static void audio_resume_check(void) {
     if (!voice_on || !starved) return;
     int fb = full_blocks();
-    if (fb >= resume_need || (fb >= 8 && ticks_to_millisecs(gettime() - starve_t) > RESUME_TIMEOUT_MS())) {
+    if (lb_resume_ready(!vod_mode && !SINVEL, fb, resume_need, (unsigned)ticks_to_millisecs(gettime() - starve_t), RESUME_TIMEOUT_MS(), net_eof)) {   /* v1.8.4 */
         int i2;
 #ifdef HOME_DEMO
         dlog("audio: se reanuda con %d bloques (objetivo %d) tras %u ms sin audio", fb, resume_need, (unsigned)ticks_to_millisecs(gettime() - starve_t));
@@ -456,11 +462,17 @@ static void audio_resume_check(void) {
     }
 }
 
+/* v1.8.4: arranque del vivo con ~3 s de audio (antes ~0,85 s): ver live_buf.h */
+static int live_start_ready(void) {
+    unsigned w = first_pcm_t ? (unsigned)ticks_to_millisecs(gettime() - first_pcm_t) : 0;
+    return lb_start_ready(!vod_mode && !SINVEL, full_blocks(), START_BLK, net_eof, w);
+}
 /* bloquea mientras el anillo esta lleno */
 static void push_pcm(const short *p, int frames, double pts) {
+    if (!first_pcm_t) first_pcm_t = gettime();
     while (frames > 0 && !abort_req) {
         if (blk_state[wr_blk] != B_FREE) {
-            if (!voice_on && !paused && full_blocks() >= START_BLK) voice_start();
+            if (!voice_on && !paused && live_start_ready()) voice_start();
             DW(dmx, "pcm-lleno"); usleep(6000); continue;
         }
         if (wr_fill == 0) { blk_pts[wr_blk] = pts; blk_peak[wr_blk] = 0; blk_ad[wr_blk] = dmx_ad ? 1 : 0; blk_tempo[wr_blk] = wr_tempo; if (wr_tempo < 0.999f) ts_out_blk++; }
@@ -475,8 +487,7 @@ static void push_pcm(const short *p, int frames, double pts) {
             blk_state[wr_blk] = B_FULL;
             wr_blk = (wr_blk + 1) % NBLK;
             wr_fill = 0;
-            int fb = full_blocks();
-            if (!voice_on && !paused && fb >= START_BLK) { voice_start(); pstate = TP_PLAYING; }
+            if (!voice_on && !paused && live_start_ready()) { voice_start(); pstate = TP_PLAYING; }   /* v1.8.4 */
             else audio_resume_check();
         }
     }
@@ -1358,7 +1369,7 @@ static void *net_thread_body(void *arg) {
         int got = 0, need_master = 0;
         for (i = (int)(next_seq - seq0); i < nseg && !abort_req; i++) {
             if (slow >= 3 && fallback_url[0]) break;
-            DW(net, "cola-llena"); while (!abort_req && (sq_count >= (vod_mode || SINVEL ? 3 : 5) || sq_bytes > 8 * 1024 * 1024)) usleep(20000);   /* r21: en vivo 5 (colchon de hasta ~15 s) */
+            DW(net, "cola-llena"); while (!abort_req && (sq_count >= (vod_mode || SINVEL ? 3 : SQ_LIVE_MAX) || sq_bytes > SQ_LIVE_BYTES)) usleep(20000);   /* r21: en vivo 5 (colchon de hasta ~15 s); v1.8.4: 7 */
             DW(net, "seg");
             if (abort_req) break;
             if (seg_map[i]) {
@@ -1540,6 +1551,8 @@ static int io_read(void *o, uint8_t *b, int sz) {
         if (rd_seg && rd_seg->n == 0) { free(rd_seg); rd_seg = NULL; reopen_req = 1; return AVERROR_EOF; }
         if (rd_seg) continue;
         if (net_eof) return AVERROR_EOF;
+        /* v1.8.4: el vivo espera ~3 s de audio para arrancar; si el origen deja de entregar, el plazo de 5 s se cumple aca */
+        if (!voice_on && !paused && first_pcm_t && full_blocks() > 0 && live_start_ready()) { voice_start(); pstate = TP_PLAYING; }
         audio_resume_check();
         DW(dmx, "io-espera"); usleep(5000);
     }
@@ -2233,7 +2246,8 @@ const char *tp_status(void) {
     case TP_BUFFERING: {
         if (paused) return T("En pausa");
         int fb = full_blocks();
-        snprintf(s, sizeof(s), T("Cargando %d%%"), has_audio ? (fb * 100 / START_BLK > 99 ? 99 : fb * 100 / START_BLK) : 50);
+        int sb = lb_start_need(!vod_mode && !SINVEL, START_BLK, net_eof);   /* v1.8.4 */
+        snprintf(s, sizeof(s), T("Cargando %d%%"), has_audio ? (fb * 100 / sb > 99 ? 99 : fb * 100 / sb) : 50);
         return s; }
     case TP_PLAYING: if (paused) return T("En pausa"); if (seek_disp >= 0) return T("Buscando...");
         return vod_mode==2?T("Reproduciendo clip"):vod_mode?T("Reproduciendo VOD"):(live_delay >= 2 ? T("Detr\xc3\xa1s del vivo") : T("En vivo"));

@@ -423,6 +423,9 @@ void points_tick(int active, int playing) {
         snprintf(p_toast, sizeof(p_toast), "%s", T("No se pudo reclamar el cofre ahora; reintentá en unos segundos"));
         return;
     }
+    /* v1.8.4: con el colchon del vivo bajo, las consultas de fondo (saldo, tiempo mirado) esperan: en la Wii real comparten el
+       Wi-Fi y la pila de red de IOS con los segmentos, y su handshake TLS le saca CPU al video. El cofre (pedido del usuario) no espera. */
+    if (tp_net_low()) return;
     if (now >= p_next) {
         if (points_body_context(p_login, body, sizeof(body)) && jb_launch(PK_CTX, body)) return;
         p_next = now + PTS_RETRY_MS;
