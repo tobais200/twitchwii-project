@@ -41,6 +41,7 @@
 #include <libswresample/swresample.h>
 #include <libavutil/opt.h>
 #include <libavutil/channel_layout.h>
+#include "aud_conv.h"
 #include "tv.h"
 #include "mem2.h"
 #include "guard.h"
@@ -1584,7 +1585,7 @@ static void *dmx_thread_body(void *arg) {
     AVFormatContext *fc = NULL;
     AVIOContext *io = NULL;
     AVCodecContext *ac = NULL;
-    SwrContext *swr = NULL;
+    aconv_t conv = { 0 };
     AVPacket *pk = NULL; AVFrame *fr = NULL;
     int ai = -1, vi = -1, opened = 0;
     static short outbuf[8192 * 2];
@@ -1672,7 +1673,7 @@ static void *dmx_thread_body(void *arg) {
                 (!ac->extradata_size || !memcmp(ac->extradata, st->codecpar->extradata, ac->extradata_size))) {
                 ai = pk->stream_index;   /* mismo audio tras reabrir: seguir con el mismo decoder */
             } else if (ai < 0 && ct == AVMEDIA_TYPE_AUDIO && ac) {
-                avcodec_free_context(&ac); swr_free(&swr);   /* audio distinto (anuncio, otra calidad) */
+                avcodec_free_context(&ac); aconv_free(&conv);   /* audio distinto (anuncio, otra calidad) */
             }
             if (ai < 0 && !ac && ct == AVMEDIA_TYPE_AUDIO && (st->codecpar->codec_id == AV_CODEC_ID_AAC || st->codecpar->codec_id == AV_CODEC_ID_MP3 || st->codecpar->codec_id == AV_CODEC_ID_AAC_LATM)) {
                 const AVCodec *c = avcodec_find_decoder(st->codecpar->codec_id);
@@ -1702,17 +1703,13 @@ static void *dmx_thread_body(void *arg) {
                 if (avcodec_send_packet(ac, pk) >= 0) {
                     while (avcodec_receive_frame(ac, fr) == 0) {
                         double pts = fr->best_effort_timestamp != AV_NOPTS_VALUE ? fr->best_effort_timestamp * av_q2d(st->time_base) + a_off : a_next;
-                        if (!swr) {
-                            AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
-                            if (swr_alloc_set_opts2(&swr, &stereo, AV_SAMPLE_FMT_S16, 48000, &fr->ch_layout, fr->format, fr->sample_rate, 0, NULL) < 0 || swr_init(swr) < 0) {
-                                snprintf(perr, sizeof(perr), T("No se pudo convertir el audio.")); swr_free(&swr); break;
-                            }
-                        }
-                        uint8_t *o[1] = { (uint8_t *)outbuf };
-                        int n = swr_convert(swr, o, 8192, (const uint8_t **)fr->extended_data, fr->nb_samples);
-                        if (n > 0) {
+                        /* anuncios: el audio puede pasar de estereo a mono (o de frecuencia) en el empalme; aconv_begin revisa cada cuadro */
+                        int n = aconv_begin(&conv, fr);
+                        if (n < 0) { if (a_next < 0) snprintf(perr, sizeof(perr), T("No se pudo convertir el audio.")); continue; }
+                        if (conv.rebuilt) dlog("audio: conversor para %d Hz, %d canal(es), formato %d", fr->sample_rate, fr->ch_layout.nb_channels, fr->format);
+                        while (!abort_req && (n = aconv_next(&conv, fr, outbuf, 8192)) > 0) {
                             ts_feed(outbuf, n, pts);   /* r21: (anuncios) estirar el tiempo sin cambiar el tono */
-                            a_next = pts + n / 48000.0;
+                            pts += n / 48000.0; a_next = pts;
                         }
                     }
                 }
@@ -1738,7 +1735,7 @@ static void *dmx_thread_body(void *arg) {
 out:
     av_frame_free(&fr); av_packet_free(&pk);
     avcodec_free_context(&ac);
-    swr_free(&swr);
+    aconv_free(&conv);
     if (fc) avformat_close_input(&fc);
     if (io) { av_freep(&io->buffer); avio_context_free(&io); }
     return NULL;
