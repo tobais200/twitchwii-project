@@ -76,7 +76,7 @@ static volatile int blk_peak[NBLK];
 /* v1.6 r21: colchon en vivo sin cambiar el tono del contenido. El fin de un anuncio de Twitch deja un hueco de ~3-6 s en la lista
    (no se publica nada hasta el primer segmento del vivo); en r20 se tapaba con varispeed (ASND_ChangePitchVoice a 0,933x en el
    anuncio y 0,96x en el vivo despues: -1,19 y -0,71 semitonos, escalones sin rampa, Ronda 23). Ahora:
-   - el vivo empieza ~12 s detras del borde (LIVE_START_S, antes 3 segmentos = ~6 s) y la cola guarda hasta 5 segmentos: el hueco
+   - el vivo empieza ~13 s detras del borde (LIVE_START_S, antes 3 segmentos = ~6 s) y la cola guarda hasta 7 segmentos (v1.8.4, antes 5): el hueco
      del fin del anuncio sale del colchon que ya hay;
    - durante un anuncio (y solo con el audio del anuncio: blk/dmx_ad) el colchon que se gasto se recupera estirando el TIEMPO del
      audio a TEMPO_AD con WSOLA (mismo tono: el DSP sigue a 48000 Hz), con rampa de TEMPO_RAMP por segundo y histeresis
@@ -106,7 +106,7 @@ static volatile int blk_peak[NBLK];
 #define CUSH_STRONG_OFF 8.0
 #define CUSH_REC_ON  8.6
 #define CUSH_REC_OFF 9.6
-#define LIVE_START_S 13.0               /* empezar el vivo con >= 11 s de segmentos por delante (si la lista los tiene) */
+#define LIVE_START_S 13.0               /* empezar el vivo con >= 13 s de segmentos por delante (si la lista los tiene; v1.8.4, antes ~11 s) */
 static volatile float blk_tempo[NBLK];
 static volatile float clk_tempo = 1.0f;
 static float wr_tempo = 1.0f;           /* tempo del audio que se esta escribiendo (hilo de demux) */
@@ -289,6 +289,14 @@ static void sq_clear(void) {
     rd_pos = 0;
 }
 
+/* v1.8.4 r2: en vivo, antes de encolar una tanda (marcador + init + segmento, o segmento solo) esperar mientras la cola
+   no este vacia y agregar la tanda pasaria el tope de 7 entradas / 10 MB. Antes se miraba solo antes de bajar el segmento,
+   y una vuelta podia meter marcador + init + segmento y pasar el tope. Con la cola vacia se encola igual, asi una tanda
+   mas grande que el tope nunca traba la descarga. En VOD y en las pruebas sin velocidad no cambia nada. */
+static void sq_wait_room(int add_n, int add_bytes) {
+    if (vod_mode || SINVEL) return;
+    while (!abort_req && sq_count > 0 && (sq_count + add_n > SQ_LIVE_MAX || sq_bytes + add_bytes > SQ_LIVE_BYTES)) usleep(20000);
+}
 /* ------------------------------------------------------------------ cola de paquetes de video */
 #define VQ_MAX 360
 static AVPacket *vq[VQ_MAX];
@@ -1381,6 +1389,7 @@ static void *net_thread_body(void *arg) {
                     if (last_init && last_init_n == (int)im.n && !memcmp(last_init, im.d, im.n)) {
                         sp_free(im.d);                       /* mismo init con otra URL (token renovado): seguir igual */
                     } else {
+                        sq_wait_room(last_init ? 2 : 1, (int)im.n);   /* v1.8.4 r2: marcador (si hay) + init */
                         if (last_init) sq_push(NULL, 0);     /* init distinto (anuncio o cambio de calidad): reabrir demuxer */
                         free(last_init);
                         last_init = malloc(im.n); last_init_n = (int)im.n;
@@ -1400,7 +1409,7 @@ static void *net_thread_body(void *arg) {
                 if (++segs_since_init >= REOPEN_SEGS &&
                     (segs_since_init >= REOPEN_SEGS_MAX || ((!has_audio || full_blocks() >= 12) && (!has_video || vq_count() >= 8)))) {
                     unsigned char *ic = sp_alloc(last_init_n);
-                    if (ic) { memcpy(ic, last_init, last_init_n); sq_push(NULL, 0); sq_push(ic, last_init_n); n_soft_reopen++; }
+                    if (ic) { memcpy(ic, last_init, last_init_n); sq_wait_room(2, last_init_n); sq_push(NULL, 0); sq_push(ic, last_init_n); n_soft_reopen++; }   /* v1.8.4 r2 */
                     segs_since_init = 0;
                 }
             }
@@ -1459,6 +1468,7 @@ static void *net_thread_body(void *arg) {
                 net_ad = seg_ad[i];
                 net_dur_next = seg_dur[i];
                 { double a = 0; int j; for (j = i + 1; j < nseg; j++) a += seg_dur[j]; net_ahead_s = vod_mode ? 0 : a; }   /* r21: publicados sin bajar */
+                sq_wait_room(1, (int)s.n);            /* v1.8.4 r2: no pasar 7 entradas / 10 MB */
                 sq_push(s.d, (int)s.n);
                 last_short_ad = seg_ad[i] && seg_dur[i] < 1.0;   /* r20: ultimo pedazo de un anuncio: el vivo esta por aparecer */
 #ifdef HOME_DEMO
