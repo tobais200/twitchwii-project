@@ -21,7 +21,14 @@ static s16 sfx_hover[HOVER_SAMPLES] __attribute__((aligned(32)));
 static s16 sfx_click[CLICK_SAMPLES] __attribute__((aligned(32)));
 static s16 sfx_back[BACK_SAMPLES]   __attribute__((aligned(32)));
 
+/* HOME menu chimes: 16 kHz, 8192 bytes each, in MEM2 (no MEM1 .bss) */
+#define CHIME_RATE     16000
+#define CHIME_SAMPLES  4096    /* 256 ms */
+static s16 sfx_open[CHIME_SAMPLES]  __attribute__((section(".mem2bss.fx_open"), aligned(32)));
+static s16 sfx_close[CHIME_SAMPLES] __attribute__((section(".mem2bss.fx_close"), aligned(32)));
+
 static int fx_ready = 0;
+static int fx_menu = 0, opt_rumble = 1, opt_vol = 7;   /* opt_vol: 0..10 */
 static int fx_watch = 0;
 static u64 last_hover_sfx_t = 0;
 
@@ -58,6 +65,21 @@ static s16 clamp16(float v) {
     if (v > 32000.0f) return 32000;
     if (v < -32000.0f) return -32000;
     return (s16)v;
+}
+
+/* Three bell-like notes, 'gap' samples apart */
+static void make_chime(s16 *out, const float *hz, int gap) {
+    for (int i = 0; i < CHIME_SAMPLES; i++) {
+        float s = 0.0f, tail = i > CHIME_SAMPLES - 480 ? (CHIME_SAMPLES - i) / 480.0f : 1.0f;
+        for (int n = 0; n < 3; n++) {
+            int k = i - n * gap;
+            if (k < 0) continue;
+            float t = (float)k / CHIME_RATE, atk = k < 48 ? k / 48.0f : 1.0f, w = 6.283185307f * hz[n] * t;
+            s += atk * expf(-t * 17.0f) * (sinf(w) + 0.22f * sinf(w * 2.0f));
+        }
+        out[i] = clamp16(s * tail * 8200.0f);
+    }
+    DCFlushRange(out, CHIME_SAMPLES * sizeof(s16));
 }
 
 void wii_fx_init(void) {
@@ -108,6 +130,12 @@ void wii_fx_init(void) {
         }
     }
 
+    {
+        static const float up[3] = { 783.99f, 1046.5f, 1567.98f }, dn[3] = { 1567.98f, 1046.5f, 783.99f };
+        make_chime(sfx_open, up, 960);
+        make_chime(sfx_close, dn, 880);
+    }
+
     DCFlushRange(sfx_hover, sizeof(sfx_hover));
     DCFlushRange(sfx_click, sizeof(sfx_click));
     DCFlushRange(sfx_back,  sizeof(sfx_back));
@@ -140,17 +168,34 @@ void wii_fx_set_watch(int in_watch) {
     }
 }
 
+int wii_fx_set_menu(int on) {
+    fx_menu = on ? 1 : 0;
+    if (!on) rumble_stop_now();
+    return fx_watch;
+}
+void wii_fx_set_rumble(int on) {
+    opt_rumble = on ? 1 : 0;
+    if (!opt_rumble) rumble_stop_now();
+}
+void wii_fx_set_volume(int v) {
+    opt_vol = v < 0 ? 0 : v > 10 ? 10 : v;
+    if (!opt_vol && fx_ready) ASND_StopVoice(VOICE_UI_SFX);
+}
+int  wii_fx_rumble_enabled(void) { return opt_rumble; }
+int  wii_fx_volume(void) { return opt_vol; }
+void wii_fx_rumble_stop(void) { rumble_stop_now(); }
+
 void wii_fx_tick(void) {
     if (rumble_on) {
-        if (fx_watch || gettime() >= rumble_until) rumble_stop_now();
+        if ((fx_watch && !fx_menu) || gettime() >= rumble_until) rumble_stop_now();
     }
 }
 
 void wii_fx_play(int sfx) {
-    if (!fx_ready || fx_watch) return;
-    /* Never interfere with video audio (voice 0) or intro music (voice 1) */
-    if (ASND_StatusVoice(0) != SND_UNUSED) return;
-    if (ASND_StatusVoice(1) != SND_UNUSED) return;
+    if (!fx_ready || !opt_vol || (fx_watch && !fx_menu)) return;
+    /* Never interfere with video audio (voice 0) or intro music (voice 1); the HOME menu pauses both */
+    if (!fx_menu && ASND_StatusVoice(0) != SND_UNUSED) return;
+    if (!fx_menu && ASND_StatusVoice(1) != SND_UNUSED) return;
 
     u64 now = gettime();
     if (sfx == WII_SFX_HOVER) {
@@ -159,19 +204,22 @@ void wii_fx_play(int sfx) {
     }
 
     void *buf = NULL;
-    int bytes = 0, vol = 110;
+    int bytes = 0, vol = 110, rate = SFX_RATE;
     switch (sfx) {
     case WII_SFX_HOVER: buf = sfx_hover; bytes = (int)sizeof(sfx_hover); vol = 88;  break;
     case WII_SFX_CLICK: buf = sfx_click; bytes = (int)sizeof(sfx_click); vol = 138; break;
     case WII_SFX_BACK:  buf = sfx_back;  bytes = (int)sizeof(sfx_back);  vol = 122; break;
+    case WII_SFX_OPEN:  buf = sfx_open;  bytes = (int)sizeof(sfx_open);  vol = 130; rate = CHIME_RATE; break;
+    case WII_SFX_CLOSE: buf = sfx_close; bytes = (int)sizeof(sfx_close); vol = 130; rate = CHIME_RATE; break;
     default: return;
     }
+    vol = vol * opt_vol / 7;                    /* 7 = nivel de fabrica */
     ASND_StopVoice(VOICE_UI_SFX);
-    ASND_SetVoice(VOICE_UI_SFX, VOICE_MONO_16BIT, SFX_RATE, 0, buf, bytes, vol, vol, NULL);
+    ASND_SetVoice(VOICE_UI_SFX, VOICE_MONO_16BIT, rate, 0, buf, bytes, vol, vol, NULL);
 }
 
 void wii_fx_rumble(int ms) {
-    if (fx_watch) return;
+    if (!opt_rumble || (fx_watch && !fx_menu)) return;
     if (ms < 20) ms = 20;
     if (ms > 80) ms = 80;
     rumble_until = gettime() + millisecs_to_ticks((u32)ms);

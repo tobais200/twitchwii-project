@@ -31,6 +31,8 @@ int fs_cfg_dirs(const char *app, char dirs[3][96], int create);
 #define TV_TITLE_ID 0x0001000154545657ULL
 int nandfs_init(void);
 const char *nandfs_dir(void);
+int nandfs_banner_ok(int size);                          /* 1 si banner.bin existe y esta entero */
+int nandfs_banner_save(const unsigned char *b, int size);
 
 /* ---- text.c ---- */
 int   cp_to_ascii(unsigned cp, char *out);
@@ -104,6 +106,7 @@ void ui_overlay_enter(void);  /* pantalla modal (QR, login, voto): el video sigu
 void ui_overlay_leave(void);
 int  ui_overlay_open(void);
 int  ui_overlay_recent(int ms);  /* 1 si un overlay se cerro hace menos de ms */
+void ui_cursor_erase(u32 *px);
 void ui_logo(int x, int y, int s);
 void ui_busy_tick(void);
 /* intro.c: pantalla de arranque + musica */

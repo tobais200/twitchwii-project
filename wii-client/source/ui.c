@@ -15,6 +15,7 @@
 #include <ogc/lwp.h>
 #include "tv.h"
 #include "wii_fx.h"
+#include "wii_home.h"
 #include "emote_text.h"
 #include "guard.h"
 #include "mem2.h"
@@ -134,12 +135,30 @@ void ui_draw_cursor(void) {
     if (!in_ptr.valid) return;
     ui_draw_cursor_at(in_ptr.x, in_ptr.y);
 }
+#define CUR_W 26
+#define CUR_H 34
+#define CUR_OX 2
+#define CUR_OY 2
+static int cur_lx = -1000, cur_ly;      /* donde se dibujo por ultima vez */
 void ui_draw_cursor_at(int x, int y) {
+    cur_lx = x; cur_ly = y;
     /* flecha propia: sombra + borde blanco + relleno de acento */
     gfx_tri(x + 2, y + 3, x + 2, y + 25, x + 18, y + 19, 0x000000);
     gfx_tri(x, y, x, y + 23, x + 17, y + 17, 0xFFFFFF);
     gfx_tri(x + 2, y + 5, x + 2, y + 18, x + 12, y + 15, C_ACCENT);
     gfx_line(x + 6, y + 18, x + 10, y + 26, 4, 0xFFFFFF);
+}
+/* v1.8.3: saca la flecha de una captura de la pantalla (menu HOME): cada fila se rellena de un costado al otro */
+void ui_cursor_erase(u32 *px) {
+    int x0 = cur_lx - CUR_OX - 1, x1 = x0 + CUR_W + 2;
+    if (x0 < 0) x0 = 0;
+    if (x1 > SCR_W - 1) x1 = SCR_W - 1;
+    if (x1 <= x0) return;
+    for (int y = cur_ly - CUR_OY; y < cur_ly - CUR_OY + CUR_H; y++) {
+        if (y < 0 || y >= SCR_H) continue;
+        u32 *r = px + y * SCR_W, a = r[x0], b = r[x1];
+        for (int x = x0 + 1; x < x1; x++) r[x] = gfx_mix(a, b, (x - x0) * 255 / (x1 - x0));
+    }
 }
 
 void ui_present(void) {
@@ -261,7 +280,7 @@ static void busy_draw(void) {
     ui_panel(x, y, w, h, busy_title);
     ui_spinner(x + 44, y + 92, 16);
     gfx_text_fit(&font_body, x + 78, y + 72, busy_msg, C_TEXT, w - 96);
-    gfx_text(&font_small, x + 78, y + 100, T("HOME = cancelar"), C_FAINT);
+    gfx_text(&font_small, x + 78, y + 100, home_txt_cancel_hint(), C_FAINT);
     ui_present();
     busy_last = gettime();
 }

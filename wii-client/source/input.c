@@ -12,6 +12,7 @@
 #include "tv.h"
 #include "wii_fx.h"
 #include "guard.h"
+#include "wii_home.h"
 
 static int kb_ok = 0;
 static int keyq[64], kq_head = 0, kq_tail = 0;
@@ -72,6 +73,7 @@ static u32 map_gc(u16 g) {
     if (g & PAD_TRIGGER_Z) d |= WPAD_BUTTON_MINUS;
     if (g & PAD_BUTTON_X) d |= WPAD_BUTTON_1;
     if (g & PAD_BUTTON_Y) d |= WPAD_BUTTON_2;
+    if (g & PAD_TRIGGER_L) d |= WPAD_BUTTON_HOME;   /* v1.8.3: el mando de GameCube no tiene HOME: L abre el menu */
     return d;
 }
 
@@ -144,6 +146,7 @@ int in_plus_edge(u32 d) { return btn_edge_take(&plus_e, d); }
 int in_minus_edge(u32 d) { return btn_edge_take(&minus_e, d); }
 
 static lwp_t input_owner = LWP_THREAD_NULL;
+static int home_pend = 0;   /* v1.8.3: HOME apretado durante una espera (lo consume in_flush): el menu se abre en el in_poll siguiente */
 void in_flush(void) {
     /* Despues de un BUSY: el siguiente ScanPads puede volver a entregar
        el A/B que se pulso durante la espera. Se ignoran hasta soltarlos. */
@@ -152,6 +155,7 @@ void in_flush(void) {
     WPAD_ScanPads();
     PAD_ScanPads();
     hw_drc_scan();
+    if ((map_classic(WPAD_ButtonsDown(0)) | map_gc(PAD_ButtonsDown(0)) | hw_drc_btn(0)) & WPAD_BUTTON_HOME) home_pend = 1;
     flush_held = map_classic(WPAD_ButtonsHeld(0)) | map_gc(PAD_ButtonsHeld(0)) | hw_drc_btn(1);
     inj_btn = 0;
     kq_head = kq_tail;
@@ -164,7 +168,16 @@ void in_flush(void) {
     minus_e.was_held = !!(flush_held & WPAD_BUTTON_MINUS);
 }
 
+/* v1.8.3: HOME abre el menu HOME de la Wii encima de cualquier pantalla. Quien llama solo ve WPAD_BUTTON_HOME si se
+ * eligio salir o reiniciar, y desde ahi en cada llamada, para que todas las capas terminen. */
 u32 in_poll(void) {
+    u32 d = in_poll_raw();
+    if (input_owner != LWP_THREAD_NULL && LWP_GetSelf() != input_owner) return d;
+    if (home_exit_mode()) return d | WPAD_BUTTON_HOME;
+    if (home_pend || (d & WPAD_BUTTON_HOME)) { home_pend = 0; return home_menu_open(); }
+    return d;
+}
+u32 in_poll_raw(void) {
     if (input_owner == LWP_THREAD_NULL) input_owner = LWP_GetSelf();
     if (LWP_GetSelf() != input_owner) return 0;
     guard_beat();

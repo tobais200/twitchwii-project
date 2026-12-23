@@ -18,6 +18,7 @@
 
 #include "cacert_pem.h"
 #include "tv.h"
+#include "wii_home.h"
 #include "clock_sync.h"
 #include "dlog.h"
 #include <mbedtls/x509_crt.h>
@@ -75,7 +76,7 @@ static int sh_progress_cb(void *c, curl_off_t a, curl_off_t b, curl_off_t d, cur
     (void)c; (void)a; (void)b; (void)d; (void)e;
     if (sh_bg_thread != LWP_THREAD_NULL && LWP_GetSelf() == sh_bg_thread) return 0;   /* en segundo plano: sin botones ni dibujo */
     ui_busy_tick();
-    return (in_poll() & WPAD_BUTTON_HOME) ? 1 : 0;
+    return (in_poll() & (WPAD_BUTTON_HOME | WPAD_BUTTON_B)) ? 1 : 0;   /* v1.8.3: HOME abre el menu HOME (solo llega aca al salir); cancelar es con B */
 }
 
 /* Sin red (p. ej. Wii mini sin adaptador LAN USB) cada intento de net_init puede tardar varios segundos:
@@ -152,7 +153,7 @@ int sh_request(const char *method, const char *url, const char *const *headers,
     curl_easy_cleanup(curl);
     curl_slist_free_all(hl);
     if (r->res != CURLE_OK) {
-        if (r->res == CURLE_ABORTED_BY_CALLBACK) snprintf(r->err, sizeof(r->err), T("Cancelado (HOME)."));
+        if (r->res == CURLE_ABORTED_BY_CALLBACK) snprintf(r->err, sizeof(r->err), "%s", home_txt_cancelled());
         else snprintf(r->err, sizeof(r->err), "curl %d: %s. %s", r->res, curl_easy_strerror(r->res), errbuf);
     }
     return r->res;

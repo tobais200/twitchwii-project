@@ -218,6 +218,26 @@ void gfx_present(void) {
     VIDEO_WaitVSync();
 }
 
+/* v1.8.3 (menu HOME): copia lo que se ve ahora (interfaz y video ya compuestos) al lienzo dst, deshaciendo la zona segura */
+int gfx_grab_screen(u32 *dst) {
+    if (!rmode || !xfb[cur] || !dst) return 0;
+    int stride = rmode->fbWidth / 2, fh = rmode->xfbHeight, yoff = (fh - SCR_H) / 2, xoff = (rmode->fbWidth - FB_W) / 4;
+    if (yoff < 0) yoff = 0;
+    if (xoff < 0) xoff = 0;
+    for (int y = 0; y < SCR_H; y++) {
+        int fy = SAFE_Y + y * SAFE_H / SCR_H + yoff;
+        if (fy >= fh) fy = fh - 1;
+        const u32 *s = (const u32 *)xfb[cur] + fy * stride + xoff;
+        for (int x = 0; x < SCR_W; x++) {
+            int fx = SAFE_X + x * SAFE_W / SCR_W; u32 v = s[fx >> 1];
+            int l = (298 * ((int)((fx & 1) ? (v >> 8) & 255 : v >> 24) - 16) + 128), u = (int)((v >> 16) & 255) - 128, w = (int)(v & 255) - 128;
+            int r = (l + 409 * w) >> 8, g = (l - 100 * u - 208 * w) >> 8, b = (l + 516 * u) >> 8;
+            *dst++ = ((u32)(r < 0 ? 0 : r > 255 ? 255 : r) << 16) | ((u32)(g < 0 ? 0 : g > 255 ? 255 : g) << 8) | (u32)(b < 0 ? 0 : b > 255 ? 255 : b);
+        }
+    }
+    return 1;
+}
+
 void gfx_clip(int x, int y, int w, int h) {
     cx0 = x < 0 ? 0 : x; cy0 = y < 0 ? 0 : y;
     cx1 = x + w > SCR_W ? SCR_W : x + w; cy1 = y + h > SCR_H ? SCR_H : y + h;

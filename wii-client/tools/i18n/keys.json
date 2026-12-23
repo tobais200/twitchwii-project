@@ -76,7 +76,6 @@
 "Error de red: %s%s": "http.c",
 "\nSi es de certificado, revisá la fecha y hora de la Wii.": "http.c",
 "El servidor respondio HTTP %ld.\n%s": "http.c",
-"para Wii": "intro.c",
 "Sin red": "intro.c",
 "Música: Debussy, Rêverie - David Hernando Vitores (CC BY-SA 4.0)": "intro.c",
 "App no oficial hecha por fans - no afiliada a Twitch ni a Nintendo": "intro.c",

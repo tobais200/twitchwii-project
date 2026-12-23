@@ -26,6 +26,7 @@
 #include <fat.h>
 #include <curl/curl.h>
 #include "tv.h"
+#include "wii_home.h"
 #include "wii_fx.h"
 #include "guard.h"
 #include "dlog.h"
@@ -1421,7 +1422,7 @@ static const char *const help_parts[] = {
     "Puntero + A: elegir tarjeta, pesta\xc3\xb1" "a o bot\xc3\xb3n.  Cruceta: moverse.\n",
     "1: buscar (teclado en pantalla).  2: actualizar.  -: cambiar idioma.  B: ajustes / volver.\n",
     "Viendo un directo: B vuelve al canal, Izq/Der volumen, +: chat a la derecha / pantalla completa, ",
-    "1 escribir, - seguir, 2 suscribirse, puntero+A en los botones del chat, A muestra u oculta la barra en pantalla completa, HOME salir.\n",
+    "1 escribir, - seguir, 2 suscribirse, puntero+A en los botones del chat, A muestra u oculta la barra en pantalla completa, HOME men\xc3\xba HOME.\n",
     "Tambi\xc3\xa9n sirven el Classic Controller, el mando de GameCube y un teclado USB.\n",
     "Iniciar sesi\xc3\xb3n: bot\xc3\xb3n violeta en la barra de arriba (QR, app WiiStream). Tambi\xc3\xa9n est\xc3\xa1 en Ajustes.\n\n",
     "IDIOMA\n",
@@ -1857,6 +1858,30 @@ static u32 demo_tick(void) {
 static int last_px = -1, last_py = -1, last_pv = 0, last_screen = -1;
 static u64 last_full = 0;
 
+/* v1.8.3: "Reiniciar" del menu HOME: deja la app como recien abierta sin volver a cargar el .dol (sirve igual en el canal y en
+ * el Homebrew Channel). Video, chat y puntos se frenan por el mismo camino que al salir de un directo. */
+static void soft_reset(void) {
+    dlog("reinicio: pedido desde el menu HOME (pantalla %d, mirando %d)", screen, playing);
+    guard_where("reinicio");
+    gfx_noclip(); gfx_clear(0x000000); gfx_present();
+    stop_watch();
+    wii_fx_set_watch(0);
+    intro_music_stop();
+    while (ui_overlay_open()) ui_overlay_leave();
+    ui_backdrop_suspend(0); ui_set_backdrop(draw_home);
+    sui_busy_end();
+    ui_notice(NULL); net_notice = NULL; sh_net_hold(0);
+    screen = prev_screen = SCR_HOME; last_screen = -1; curpic = NULL;
+    watching_clip = watching_vod = 0; watch_chat_started = 0; layout_grace = 0;
+    sel = scroll = scroll_t = rsel = rscroll = cat_sel = bsel = 0;
+    search_q[0] = search_err[0] = 0; klist_clear(&results);
+    live_loaded = 0; clips_loaded = 0; chan_focus = 0;
+    watch_details = 0; live_tab = 0; hrow = 0; cur_game[0] = 0; live_cat_stale = 0; vchip[0] = 0;
+    ui_quit = quit = 0;
+    home_exit_clear(); (void)home_take_closed();
+    in_flush();
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     twitchwii_mem2_init();
@@ -1898,11 +1923,16 @@ int main(int argc, char **argv) {
     thumbs_init();
     ui_set_backdrop(draw_home);
     rebuild_filter();
-    int net = intro_run();
+    home_cfg_load();     /* v1.8.3: vibracion y sonido de la interfaz */
+    home_first_run();    /* v1.8.3: la primera vez: pantalla de datos de guardado */
+    int net;
+restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver soft_reset) */
+    net = intro_run();
 #ifdef KBD_BENCH
     { char kbq[40] = ""; ui_set_backdrop(draw_home); sui_text_input(T("Buscar"), T("Escrib\xc3\xad el nombre de un canal"), kbq, sizeof(kbq) - 1); quit = 1; }
 #endif
-    if (!net) {   /* r5: aviso fijo (antes un toast de 4.3 s) hasta que la red aparezca o se reintente.
+    if (ui_quit) { quit = 1; dlog("HOME durante la intro: no se carga nada"); }
+    else if (!net) {   /* r5: aviso fijo (antes un toast de 4.3 s) hasta que la red aparezca o se reintente.
                    * r7: se arma ANTES de cargar la lista, asi aparece apenas se rinde la intro (20 s) y sin el toast de error */
         net_notice = hw_console() == HW_MINI ? T("Sin conexi\xc3\xb3n de red. La Wii mini necesita un adaptador LAN USB (activalo una vez con Ethernet Enabler).")
                                              : T("Sin conexi\xc3\xb3n de red; toc\xc3\xa1 Actualizar para reintentar.");
@@ -1942,6 +1972,7 @@ int main(int argc, char **argv) {
         guard_where("loop: botones");
 
         u32 d = in_poll();
+        if (home_take_closed()) { last_px = -10000; fs_layout_was = fs_osd_was = -1; fs_last_pic = NULL; osd_t = gettime(); curpic = NULL; }   /* v1.8.3: se cerro el menu HOME: redibujar */
 #ifdef HOME_DEMO
         d |= demo_tick();
 #endif
@@ -2370,12 +2401,22 @@ int main(int argc, char **argv) {
     /* HOME / Salir: primero se muestra T("Saliendo...") (antes se detenia todo antes de dibujar y, con las
      * miniaturas de Categorias bajando, el cierre podia quedar colgado con el cuadro a medias); despues se
      * cortan los pedidos de red, se frenan los hilos de miniaturas y la pantalla se deja en negro. */
+    if (home_exit_mode() == HOME_EXIT_RESET) { soft_reset(); goto restart; }
     u64 ex_t0 = gettime();
     dlog("salida: pedida (video %d)", playing);
     gfx_clear(C_BG);
     ui_logo(SCR_W / 2 - 24, 180, 48);
     gfx_text_c(&font_bold, SCR_W / 2, 250, T("Saliendo..."), C_DIM);
     gfx_present();
+    int to_menu = 0;
+    if (home_exit_mode() == HOME_EXIT_MENU) {
+        /* sin menu de la Wii instalado (Dolphin) SYS_RETURNTOMENU falla y deja todo a medio cerrar: ahi se sale como siempre */
+        const volatile u32 *stub = (const volatile u32 *)0x80001800;
+        u32 tmd = 0;
+        int hbc = stub[1] == 0x53545542 || stub[2] == 0x53545542, es = ES_GetStoredTMDSize(0x0000000100000002ULL, &tmd);
+        to_menu = hbc && es >= 0 && tmd > 0;
+        dlog("salida: menu de la Wii (stub %d, es %d, tmd %u) -> %s", hbc, es, (unsigned)tmd, to_menu ? "directo" : "exit");
+    }
     guard_exiting();            /* v1.6: si la salida no termina en 6 s, el vigilante sale por la fuerza */
     thumbs_quiesce();           /* r19: ninguna descarga nueva despues del corte de sockets */
     guard_kill_socks(LWP_THREAD_NULL);
@@ -2397,5 +2438,8 @@ int main(int argc, char **argv) {
     if (fat_ok) { fatUnmount("sd:"); fatUnmount("usb:"); }   /* v1.6: vaciar la cache FAT antes de volver */
     gfx_black_now();
     hw_shutdown();
+    /* v1.8.3: "Menu de Wii" va al menu de la Wii tambien desde el Homebrew Channel (hay stub en 0x80001800: se llama directo).
+     * En el canal (WAD, sin stub) exit() ya hace SYS_RETURNTOMENU. Ajustes > Salir si vuelve al Homebrew Channel. */
+    if (to_menu) SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
     return 0;
 }

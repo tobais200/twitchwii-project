@@ -22,6 +22,7 @@
 #include "gfx.h"
 #include "tv.h"
 #include "dlog.h"
+#include "wii_home.h"
 #include "intro_music_kwad.h"
 #include "intro_logo_kwa.h"
 
@@ -109,6 +110,14 @@ void intro_music_tick(void) {
     if (music_on && ticks_to_millisecs(gettime() - music_t0) > (u32)music_ms + 500) intro_music_stop();
 }
 
+/* v1.8.3: el menu HOME calla la musica y despues sigue donde estaba */
+void intro_music_pause(int on) {
+    static u64 pt = 0;
+    if (!music_on) { pt = 0; return; }
+    if (on && !pt) { pt = gettime(); ASND_PauseVoice(VOICE_INTRO, 1); }
+    else if (!on && pt) { music_t0 += gettime() - pt; pt = 0; ASND_PauseVoice(VOICE_INTRO, 0); }
+}
+
 static float clampf(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 static float ease_out(float t) { t = clampf(t); return 1 - (1 - t) * (1 - t) * (1 - t); }
 static float ease_back(float t) { t = clampf(t); float c = 1.6f; t -= 1; return 1 + (c + 1) * t * t * t + c * t * t; }
@@ -145,12 +154,6 @@ static void draw(int ms, int out_ms) {
         int cy = 205 - (int)(40 * (1 - ease_out(t)));
         blit_splash(SCR_W/2, cy, sc);
     }
-    float st = clampf((ms - 1100) / 500.0f);
-    if (st > 0) {
-        int w = gfx_text_w(&font_bold, T("para Wii")) + 24;
-        gfx_rrect(SCR_W/2 - w / 2, 300, w, 26, 13, gfx_mix(BGC, 0xFFFFFF, (int)(255 * st)), 255);
-        gfx_text_c(&font_bold, SCR_W/2, 303, T("para Wii"), gfx_mix(BGC, 0x000000, (int)(255 * st)));
-    }
     if (ms > 1500) {
         int i, ph = (ms / 150) % 6;
         for (i = 0; i < 3; i++) {
@@ -178,6 +181,7 @@ int intro_run(void) {
         int ms = (int)ticks_to_millisecs(gettime() - t0);
         u32 d = in_poll();
         while (in_key()) d |= WPAD_BUTTON_A;
+        if (d & WPAD_BUTTON_HOME) { ui_quit = 1; break; }   /* v1.8.3: salir / reiniciar elegido en el menu HOME */
         if (!skip && ms > 300 && (d & (WPAD_BUTTON_A | WPAD_BUTTON_B | WPAD_BUTTON_2 | WPAD_BUTTON_PLUS | WPAD_BUTTON_HOME))) {
             skip = 1;
             if (d & WPAD_BUTTON_B) intro_music_stop();

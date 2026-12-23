@@ -58,11 +58,11 @@ static int nf_load(const char *path, unsigned char **out) {
     ISFS_Close(fd);
     return n;
 }
-static int nf_save(const char *path, const unsigned char *data, int len) {
+static int nf_save_perm(const char *path, const unsigned char *data, int len, int other) {
     unsigned char *b = memalign(32, (len + 63) & ~31); if (!b) return 0;
     memcpy(b, data, len);
     ISFS_Delete(path);
-    s32 e = ISFS_CreateFile(path, 0, ISFS_OPEN_RW, ISFS_OPEN_RW, 0), w = 0, fd = -1;
+    s32 e = ISFS_CreateFile(path, 0, ISFS_OPEN_RW, ISFS_OPEN_RW, other), w = 0, fd = -1;
     int ok = e >= 0;
     if (ok) { fd = ISFS_Open(path, ISFS_OPEN_WRITE); ok = fd >= 0; if (ok) { w = len ? ISFS_Write(fd, b, len) : 0; ok = w == len; if (ISFS_Close(fd) < 0) ok = 0; } }
     if (!ok) dlog("nand: no se pudo escribir %s (crear %d, abrir %d, escribir %d/%d)", path, (int)e, (int)fd, (int)w, len);
@@ -78,6 +78,7 @@ static int nf_save(const char *path, const unsigned char *data, int len) {
     free(b);
     return ok;
 }
+static int nf_save(const char *path, const unsigned char *data, int len) { return nf_save_perm(path, data, len, 0); }
 
 static int nf_open(struct _reent *r, void *fs, const char *path, int flags, int mode) {
     (void)mode; nf_file *f = fs; memset(f, 0, sizeof *f);
@@ -178,3 +179,19 @@ int nandfs_init(void) {
     return nf_on;
 }
 const char *nandfs_dir(void) { return nf_on ? nf_dir : ""; }
+
+/* v1.8.3: datos de guardado como los de los canales oficiales: banner.bin (WIBN) en la carpeta del titulo, legible para el Menu de Wii */
+int nandfs_banner_ok(int size) {
+    char p[96]; unsigned char *b = NULL;
+    if (!nf_on) return 0;
+    snprintf(p, sizeof p, "%s/banner.bin", nf_dir);
+    int n = nf_load(p, &b), ok = n == size && !memcmp(b, "WIBN", 4);
+    free(b);
+    return ok;
+}
+int nandfs_banner_save(const unsigned char *b, int size) {
+    char p[96];
+    if (!nf_on) return 0;
+    snprintf(p, sizeof p, "%s/banner.bin", nf_dir);
+    return nf_save_perm(p, b, size, ISFS_OPEN_READ);
+}
