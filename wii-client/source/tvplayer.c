@@ -1390,6 +1390,7 @@ static void *net_thread_body(void *arg) {
                         sp_free(im.d);                       /* mismo init con otra URL (token renovado): seguir igual */
                     } else {
                         sq_wait_room(last_init ? 2 : 1, (int)im.n);   /* v1.8.4 r2: marcador (si hay) + init */
+                        if (abort_req) { sp_free(im.d); break; }   /* v1.8.4 r3: se corto mientras esperaba: no encolar el init (se libera aca, pool sp_*) */
                         if (last_init) sq_push(NULL, 0);     /* init distinto (anuncio o cambio de calidad): reabrir demuxer */
                         free(last_init);
                         last_init = malloc(im.n); last_init_n = (int)im.n;
@@ -1409,7 +1410,9 @@ static void *net_thread_body(void *arg) {
                 if (++segs_since_init >= REOPEN_SEGS &&
                     (segs_since_init >= REOPEN_SEGS_MAX || ((!has_audio || full_blocks() >= 12) && (!has_video || vq_count() >= 8)))) {
                     unsigned char *ic = sp_alloc(last_init_n);
-                    if (ic) { memcpy(ic, last_init, last_init_n); sq_wait_room(2, last_init_n); sq_push(NULL, 0); sq_push(ic, last_init_n); n_soft_reopen++; }   /* v1.8.4 r2 */
+                    if (ic) { memcpy(ic, last_init, last_init_n); sq_wait_room(2, last_init_n);
+                        if (abort_req) { sp_free(ic); break; }   /* v1.8.4 r3: se corto mientras esperaba: no encolar marcador + init (ic es sp_alloc) */
+                        sq_push(NULL, 0); sq_push(ic, last_init_n); n_soft_reopen++; }   /* v1.8.4 r2 */
                     segs_since_init = 0;
                 }
             }
@@ -1469,6 +1472,7 @@ static void *net_thread_body(void *arg) {
                 net_dur_next = seg_dur[i];
                 { double a = 0; int j; for (j = i + 1; j < nseg; j++) a += seg_dur[j]; net_ahead_s = vod_mode ? 0 : a; }   /* r21: publicados sin bajar */
                 sq_wait_room(1, (int)s.n);            /* v1.8.4 r2: no pasar 7 entradas / 10 MB */
+                if (abort_req) { sp_free(s.d); break; }   /* v1.8.4 r3: se corto mientras esperaba: no encolar el segmento (fetch_seg usa pool sp_*) */
                 sq_push(s.d, (int)s.n);
                 last_short_ad = seg_ad[i] && seg_dur[i] < 1.0;   /* r20: ultimo pedazo de un anuncio: el vivo esta por aparecer */
 #ifdef HOME_DEMO
