@@ -6,13 +6,14 @@
  * El menu corre dentro de in_poll(), que es por donde pasan los botones de TODAS las pantallas: al cerrarse, la
  * pantalla de abajo sigue como estaba. Si se elige "Menu de Wii" o "Reiniciar", in_poll() devuelve HOME de ahi en mas
  * y ui_quit queda en 1: cada capa se cierra por su camino de siempre y main() hace la salida ordenada o el reinicio.
+ * v1.8.5: tambien "Homebrew Channel" (HOME_EXIT_HBC), con la misma salida ordenada que "Menu de Wii".
  */
 #ifndef WII_HOME_H
 #define WII_HOME_H
 
 #include <gctypes.h>
 
-enum { HOME_EXIT_NONE = 0, HOME_EXIT_MENU, HOME_EXIT_RESET };
+enum { HOME_EXIT_NONE = 0, HOME_EXIT_MENU, HOME_EXIT_RESET, HOME_EXIT_HBC };
 
 void home_cfg_load(void);        /* vibracion / sonido guardados (efectos.txt) */
 void home_first_run(void);       /* datos de guardado (banner.bin en la NAND o save.dat en SD/USB), solo si todavia no existen */

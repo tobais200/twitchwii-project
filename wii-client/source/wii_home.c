@@ -26,15 +26,17 @@ void tp_service(void) __attribute__((weak));      /* solo TwitchWii: vigilante d
 #define LINE_C 0xA9A6A7      /* lineas de las barras y del recuadro */
 
 /* ------------------------------------------------------------------ textos */
-enum { S_TITLE, S_CLOSE, S_WIIMENU, S_RESET, S_ASK_MENU, S_ASK_RESET, S_YES, S_NO, S_REMOTE, S_CLOSE_REM, S_VOLUME, S_RUMBLE,
+enum { S_TITLE, S_CLOSE, S_WIIMENU, S_HBC, S_RESET, S_ASK_MENU, S_ASK_HBC, S_ASK_RESET, S_YES, S_NO, S_REMOTE, S_CLOSE_REM, S_VOLUME, S_RUMBLE,
        S_ON, S_OFF, S_CONN, S_RECON, S_RECON_MSG, S_SAVING, S_SAVE_ERR, S_OK, S_BCANCEL, S_CANCELLED, S_N };
 /* en, es, fr, de, it, nl, pt, ja, zh-Hans, zh-Hant, ko (orden de LANG_*); %s = nombre de la app */
 static const char *const txt[S_N][LANG_COUNT] = {
     [S_TITLE] = { "HOME Menu", "Men\303\272 HOME", "Menu HOME", "HOME-Men\303\274", "Menu HOME", "HOME-menu", "Menu HOME", "HOME\343\203\234\343\202\277\343\203\263\343\203\241\343\203\213\343\203\245\343\203\274", "HOME\350\217\234\345\215\225", "HOME\351\201\270\345\226\256", "HOME \353\251\224\353\211\264" },
     [S_CLOSE] = { "Close", "Cerrar", "Fermer", "Schlie\303\237en", "Chiudi", "Sluiten", "Fechar", "\343\201\250\343\201\230\343\202\213", "\345\205\263\351\227\255", "\351\227\234\351\226\211", "\353\213\253\352\270\260" },
     [S_WIIMENU] = { "Wii Menu", "Men\303\272 de Wii", "Menu Wii", "Wii-Men\303\274", "Menu Wii", "Wii-menu", "Menu do Wii", "Wii\343\203\241\343\203\213\343\203\245\343\203\274", "Wii\350\217\234\345\215\225", "Wii\351\201\270\345\226\256", "Wii \353\251\224\353\211\264" },
+    [S_HBC] = { "Homebrew Channel", "Homebrew Channel", "Homebrew Channel", "Homebrew Channel", "Homebrew Channel", "Homebrew Channel", "Homebrew Channel", "Homebrew Channel", "Homebrew Channel", "Homebrew Channel", "Homebrew Channel" },
     [S_RESET] = { "Reset", "Reiniciar", "R\303\251initialiser", "Neustart", "Riavvia", "Resetten", "Reiniciar", "\343\203\252\343\202\273\343\203\203\343\203\210", "\351\207\215\345\220\257", "\351\207\215\346\226\260\345\225\237\345\213\225", "\353\246\254\354\205\213" },
     [S_ASK_MENU] = { "Return to the Wii Menu?\n(Anything not saved will be lost.)", "\302\277Volver al Men\303\272 de Wii?\n(Se perder\303\241 todo lo que no se haya guardado.)", "Retourner au menu Wii ?\n(Ce qui n'est pas sauvegard\303\251 sera perdu.)", "Zum Wii-Men\303\274 zur\303\274ckkehren?\n(Nicht Gespeichertes geht verloren.)", "Tornare al menu Wii?\n(I dati non salvati andranno persi.)", "Terug naar het Wii-menu?\n(Wat niet is opgeslagen, gaat verloren.)", "Voltar ao Menu do Wii?\n(O que n\303\243o foi salvo ser\303\241 perdido.)", "Wii\343\203\241\343\203\213\343\203\245\343\203\274\343\201\253\343\202\202\343\201\251\343\202\212\343\201\276\343\201\231\343\201\213\357\274\237\n\357\274\210\344\277\235\345\255\230\343\201\227\343\201\246\343\201\204\343\201\252\343\201\204\343\203\207\343\203\274\343\202\277\343\201\257\345\244\261\343\202\217\343\202\214\343\201\276\343\201\231\357\274\211", "\350\246\201\350\277\224\345\233\236Wii\350\217\234\345\215\225\345\220\227\357\274\237\n\357\274\210\346\234\252\344\277\235\345\255\230\347\232\204\345\206\205\345\256\271\345\260\206\344\274\232\344\270\242\345\244\261\357\274\211", "\350\246\201\350\277\224\345\233\236Wii\351\201\270\345\226\256\345\227\216\357\274\237\n\357\274\210\346\234\252\345\204\262\345\255\230\347\232\204\345\205\247\345\256\271\345\260\207\346\234\203\351\201\272\345\244\261\357\274\211", "Wii \353\251\224\353\211\264\353\241\234 \353\217\214\354\225\204\352\260\200\354\213\234\352\262\240\354\212\265\353\213\210\352\271\214?\n(\354\240\200\354\236\245\355\225\230\354\247\200 \354\225\212\354\235\200 \353\202\264\354\232\251\354\235\200 \354\202\254\353\235\274\354\247\221\353\213\210\353\213\244.)" },
+    [S_ASK_HBC] = { "Return to the Homebrew Channel?\n(Anything not saved will be lost.)", "\302\277Volver al Homebrew Channel?\n(Se perder\303\241 todo lo que no se haya guardado.)", "Retourner au Homebrew Channel ?\n(Ce qui n'est pas sauvegard\303\251 sera perdu.)", "Zum Homebrew Channel zur\303\274ckkehren?\n(Nicht Gespeichertes geht verloren.)", "Tornare al Homebrew Channel?\n(I dati non salvati andranno persi.)", "Terug naar het Homebrew Channel?\n(Wat niet is opgeslagen, gaat verloren.)", "Voltar ao Homebrew Channel?\n(O que n\303\243o foi salvo ser\303\241 perdido.)", "Homebrew Channel\343\201\253\343\202\202\343\201\251\343\202\212\343\201\276\343\201\231\343\201\213\357\274\237\n\357\274\210\344\277\235\345\255\230\343\201\227\343\201\246\343\201\204\343\201\252\343\201\204\343\203\207\343\203\274\343\202\277\343\201\257\345\244\261\343\202\217\343\202\214\343\201\276\343\201\231\357\274\211", "\350\246\201\350\277\224\345\233\236Homebrew Channel\345\220\227\357\274\237\n\357\274\210\346\234\252\344\277\235\345\255\230\347\232\204\345\206\205\345\256\271\345\260\206\344\274\232\344\270\242\345\244\261\357\274\211", "\350\246\201\350\277\224\345\233\236Homebrew Channel\345\227\216\357\274\237\n\357\274\210\346\234\252\345\204\262\345\255\230\347\232\204\345\205\247\345\256\271\345\260\207\346\234\203\351\201\272\345\244\261\357\274\211", "Homebrew Channel\353\241\234 \353\217\214\354\225\204\352\260\200\354\213\234\352\262\240\354\212\265\353\213\210\352\271\214?\n(\354\240\200\354\236\245\355\225\230\354\247\200 \354\225\212\354\235\200 \353\202\264\354\232\251\354\235\200 \354\202\254\353\235\274\354\247\221\353\213\210\353\213\244.)" },
     [S_ASK_RESET] = { "Reset the software?\n(Anything not saved will be lost.)", "\302\277Reiniciar el programa?\n(Se perder\303\241 todo lo que no se haya guardado.)", "R\303\251initialiser le logiciel ?\n(Ce qui n'est pas sauvegard\303\251 sera perdu.)", "Software neu starten?\n(Nicht Gespeichertes geht verloren.)", "Riavviare il software?\n(I dati non salvati andranno persi.)", "De software resetten?\n(Wat niet is opgeslagen, gaat verloren.)", "Reiniciar o programa?\n(O que n\303\243o foi salvo ser\303\241 perdido.)", "\343\203\252\343\202\273\343\203\203\343\203\210\343\201\227\343\201\276\343\201\231\343\201\213\357\274\237\n\357\274\210\344\277\235\345\255\230\343\201\227\343\201\246\343\201\204\343\201\252\343\201\204\343\203\207\343\203\274\343\202\277\343\201\257\345\244\261\343\202\217\343\202\214\343\201\276\343\201\231\357\274\211", "\350\246\201\351\207\215\345\220\257\350\275\257\344\273\266\345\220\227\357\274\237\n\357\274\210\346\234\252\344\277\235\345\255\230\347\232\204\345\206\205\345\256\271\345\260\206\344\274\232\344\270\242\345\244\261\357\274\211", "\350\246\201\351\207\215\346\226\260\345\225\237\345\213\225\350\273\237\351\253\224\345\227\216\357\274\237\n\357\274\210\346\234\252\345\204\262\345\255\230\347\232\204\345\205\247\345\256\271\345\260\207\346\234\203\351\201\272\345\244\261\357\274\211", "\354\206\214\355\224\204\355\212\270\354\233\250\354\226\264\353\245\274 \353\246\254\354\205\213\355\225\230\354\213\234\352\262\240\354\212\265\353\213\210\352\271\214?\n(\354\240\200\354\236\245\355\225\230\354\247\200 \354\225\212\354\235\200 \353\202\264\354\232\251\354\235\200 \354\202\254\353\235\274\354\247\221\353\213\210\353\213\244.)" },
     [S_YES] = { "Yes", "S\303\255", "Oui", "Ja", "S\303\254", "Ja", "Sim", "\343\201\257\343\201\204", "\346\230\257", "\346\230\257", "\354\230\210" },
     [S_NO] = { "No", "No", "Non", "Nein", "No", "Nee", "N\303\243o", "\343\201\204\343\201\204\343\201\210", "\345\220\246", "\345\220\246", "\354\225\204\353\213\210\354\232\224" },
@@ -325,7 +327,7 @@ void home_first_run(void) {
 }
 
 /* ------------------------------------------------------------------ menu HOME */
-enum { F_CLOSE = 0, F_MENU, F_RESET, F_REMOTE,  F_MINUS, F_PLUS, F_ON, F_OFF, F_RECON, F_BACK,  F_YES, F_NO, F_N };
+enum { F_CLOSE = 0, F_MENU, F_RESET, F_HBC, F_REMOTE,  F_MINUS, F_PLUS, F_ON, F_OFF, F_RECON, F_BACK,  F_YES, F_NO, F_N };
 enum { M_MAIN = 0, M_SET, M_ASK, M_RECON };          /* que se esta mostrando */
 #define TOP_Y 80         /* linea de arriba */
 #define BOT_Y 383        /* linea de abajo */
@@ -340,6 +342,9 @@ static void layout(box_t *b) {
     b[F_CLOSE] = (box_t){ SCR_W - 16 - 188, 27, 188, 50 };
     b[F_MENU]  = (box_t){ X(175) - 139, 177, 278, 110 };
     b[F_RESET] = (box_t){ X(465) - 139, 177, 278, 110 };
+    /* v1.8.5: "Homebrew Channel" debajo de los dos botones, centrado entre ellos y la barra de abajo (383).
+     * "Homebrew Channel" mide 253 px con la letra de 27 px; con 340 de ancho no se angosta. */
+    b[F_HBC]   = (box_t){ SCR_W / 2 - 170, 303, 340, 66 };
     b[F_REMOTE] = b[F_BACK] = (box_t){ 0, BOT_Y + 1, SCR_W, SCR_H - BOT_Y - 1 };
     int l = setx(248), r = setx(597), sw = (r - l) * 43 / 100;
     b[F_MINUS] = (box_t){ l, 58, setx(332) - l, 64 };  b[F_PLUS] = (box_t){ setx(513), 58, r - setx(513), 64 };
@@ -410,6 +415,7 @@ static void draw_menu(const view_t *v) {
         int sl = (int)((1.f - v->t) * SCR_W / 2);
         pill(b[F_MENU].x - sl, b[F_MENU].y, b[F_MENU].w, b[F_MENU].h, HB(F_MENU), v->down == F_MENU, S(S_WIIMENU));
         pill(b[F_RESET].x + sl, b[F_RESET].y, b[F_RESET].w, b[F_RESET].h, HB(F_RESET), v->down == F_RESET, S(S_RESET));
+        pill(b[F_HBC].x, b[F_HBC].y + bot, b[F_HBC].w, b[F_HBC].h, HB(F_HBC), v->down == F_HBC, S(S_HBC));   /* v1.8.5: entra desde abajo */
         gfx_rect_a(0, BOT_Y + bot, SCR_W, SCR_H, 0x000000, 232);
     } else gfx_clear(0x000000);
     if (set && v->st < 1.f) gfx_rect(0, sy, SCR_W, BOT_Y - sy, 0x000000);
@@ -437,7 +443,7 @@ static void draw_menu(const view_t *v) {
         gfx_rect_a(0, 0, SCR_W, SCR_H, 0x000000, 170);
         gfx_rect(px, 64, pw, 341, 0xC0DFED);
         for (int j = 78; j < 391; j++) { static const u32 st[9] = { 0xE3EFF4, 0xECF2F5, 0xEDF3F5, 0xEDF3F5, 0xEDF3F5, 0xECF2F5, 0xE5EFF4, 0xDDEEF4, 0xDEEEF4 }; gfx_rect(px, j, pw, 1, st[(j - 78) % 9]); }
-        para(SCR_W / 2, 190, S(v->ask == F_MENU ? S_ASK_MENU : S_ASK_RESET), pw - 40, 200, 0x3A3A3E);
+        para(SCR_W / 2, 190, S(v->ask == F_MENU ? S_ASK_MENU : v->ask == F_HBC ? S_ASK_HBC : S_ASK_RESET), pw - 40, 200, 0x3A3A3E);
         for (int k = F_YES; k <= F_NO; k++) {
             int h = HB(k), g = v->down == k ? 0 : h * 5 / 255, x = b[k].x - g, yy = b[k].y - g, w = b[k].w + 2 * g, hh = b[k].h + 2 * g;
             rr(x, yy, w, hh, hh / 2, 0x8E8736, 0x6F6A2A, 255);
@@ -451,8 +457,9 @@ static void draw_menu(const view_t *v) {
 #undef HB
 static int nav(int f, u32 d) {
     static const signed char to[F_N][4] = {      /* arriba, abajo, izquierda, derecha */
-        [F_CLOSE] = { F_CLOSE, F_RESET, F_CLOSE, F_CLOSE }, [F_MENU] = { F_CLOSE, F_REMOTE, F_MENU, F_RESET },
-        [F_RESET] = { F_CLOSE, F_REMOTE, F_MENU, F_RESET }, [F_REMOTE] = { F_MENU, F_REMOTE, F_REMOTE, F_REMOTE },
+        [F_CLOSE] = { F_CLOSE, F_RESET, F_CLOSE, F_CLOSE }, [F_MENU] = { F_CLOSE, F_HBC, F_MENU, F_RESET },
+        [F_RESET] = { F_CLOSE, F_HBC, F_MENU, F_RESET },    [F_HBC] = { F_MENU, F_REMOTE, F_HBC, F_HBC },
+        [F_REMOTE] = { F_HBC, F_REMOTE, F_REMOTE, F_REMOTE },
         [F_MINUS] = { F_MINUS, F_ON, F_MINUS, F_PLUS },     [F_PLUS] = { F_PLUS, F_OFF, F_MINUS, F_PLUS },
         [F_ON] = { F_MINUS, F_RECON, F_ON, F_OFF },         [F_OFF] = { F_PLUS, F_RECON, F_ON, F_OFF },
         [F_RECON] = { F_ON, F_BACK, F_RECON, F_RECON },     [F_BACK] = { F_RECON, F_BACK, F_BACK, F_BACK },
@@ -527,9 +534,9 @@ u32 home_menu_open(void) {
         }
         if (tdown && !closing && ticks_to_millisecs(now - tdown) > 130) {   /* el boton se ve apretado un instante y despues actua */
             tdown = 0; dirty = 1;
-            if (down == F_MENU || down == F_RESET) { ask = down; mode = M_ASK; focus = F_NO; last = -2; memset(hot, 0, sizeof hot); }
+            if (down == F_MENU || down == F_RESET || down == F_HBC) { ask = down; mode = M_ASK; focus = F_NO; last = -2; memset(hot, 0, sizeof hot); }
             else if (down == F_NO) { focus = ask; mode = M_MAIN; last = -2; memset(hot, 0, sizeof hot); }
-            else if (down == F_YES) { pick = ask == F_MENU ? HOME_EXIT_MENU : HOME_EXIT_RESET; closing = 1; tc = now; }
+            else if (down == F_YES) { pick = ask == F_MENU ? HOME_EXIT_MENU : ask == F_HBC ? HOME_EXIT_HBC : HOME_EXIT_RESET; closing = 1; tc = now; }
             else if (down == F_RECON) {
                 mode = M_RECON; nconn = 0; memset(hot, 0, sizeof hot);
                 wii_fx_rumble_stop();
@@ -565,7 +572,7 @@ u32 home_menu_open(void) {
     if (unsaved) { int e = cfg_store(); dlog("menu HOME: vibracion %d volumen %d%s", wii_fx_rumble_enabled(), wii_fx_volume(), e ? " (no se pudo guardar)" : ""); }
     if (pick) {
         exit_mode = pick; ui_quit = 1; ret = WPAD_BUTTON_HOME;
-        dlog("menu HOME: %s", pick == HOME_EXIT_MENU ? "volver al menu de la Wii" : "reiniciar");
+        dlog("menu HOME: %s", pick == HOME_EXIT_MENU ? "volver al menu de la Wii" : pick == HOME_EXIT_HBC ? "volver al Homebrew Channel" : "reiniciar");
     } else {
         /* mirando un video se deja el ultimo cuadro (el reproductor compone el siguiente); si no, la pantalla tal cual estaba */
         if (mine && watch && src) memcpy(mine, src, SCR_W * SCR_H * 4);

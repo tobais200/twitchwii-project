@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <gccore.h>
+#include <ogc/wiilaunch.h>
 #include <ogc/lwp_watchdog.h>
 #include <wiiuse/wpad.h>
 #include <fat.h>
@@ -1882,6 +1883,12 @@ static void soft_reset(void) {
     in_flush();
 }
 
+/* v1.8.5: 1 si la app la abrio el Homebrew Channel (stub de recarga en 0x80001800) */
+static int hbc_stub_present(void) {
+    const volatile u32 *stub = (const volatile u32 *)0x80001800;
+    return (stub[1] == 0x53545542 && stub[2] == 0x48415858) || (stub[2] == 0x53545542 && stub[3] == 0x48415858);
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     twitchwii_mem2_init();
@@ -2408,7 +2415,7 @@ restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver so
     ui_logo(SCR_W / 2 - 24, 180, 48);
     gfx_text_c(&font_bold, SCR_W / 2, 250, T("Saliendo..."), C_DIM);
     gfx_present();
-    int to_menu = 0;
+    int to_menu = 0, to_hbc = 0;
     if (home_exit_mode() == HOME_EXIT_MENU) {
         /* sin menu de la Wii instalado (Dolphin) SYS_RETURNTOMENU falla y deja todo a medio cerrar: ahi se sale como siempre */
         const volatile u32 *stub = (const volatile u32 *)0x80001800;
@@ -2416,6 +2423,9 @@ restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver so
         int hbc = stub[1] == 0x53545542 || stub[2] == 0x53545542, es = ES_GetStoredTMDSize(0x0000000100000002ULL, &tmd);
         to_menu = hbc && es >= 0 && tmd > 0;
         dlog("salida: menu de la Wii (stub %d, es %d, tmd %u) -> %s", hbc, es, (unsigned)tmd, to_menu ? "directo" : "exit");
+    } else if (home_exit_mode() == HOME_EXIT_HBC) {
+        to_hbc = 1;
+        dlog("salida: Homebrew Channel");
     }
     guard_exiting();            /* v1.6: si la salida no termina en 6 s, el vigilante sale por la fuerza */
     thumbs_quiesce();           /* r19: ninguna descarga nueva despues del corte de sockets */
@@ -2441,5 +2451,19 @@ restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver so
     /* v1.8.3: "Menu de Wii" va al menu de la Wii tambien desde el Homebrew Channel (hay stub en 0x80001800: se llama directo).
      * En el canal (WAD, sin stub) exit() ya hace SYS_RETURNTOMENU. Ajustes > Salir si vuelve al Homebrew Channel. */
     if (to_menu) SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
+    /* v1.8.5: "Homebrew Channel" del menu HOME. Si la app la abrio el Homebrew Channel, el stub de recarga esta en
+     * 0x80001800 y exit(0) vuelve a ese mismo Homebrew Channel (igual que libogc en __syscall_exit: "STUB" en
+     * 0x80001804 y "HAXX" en 0x80001808, o corrido 4 bytes: "STUB" en 0x80001808 y "HAXX" en 0x8000180C).
+     * Desde el canal (WAD) no hay stub: se abre el Homebrew Channel instalado, probando sus Title ID conocidos. */
+    if (to_hbc && !hbc_stub_present()) {
+        static const u64 hbc_ids[] = { 0x000100014C554C5AULL, 0x000100014F484243ULL, 0x000100014A4F4449ULL, 0x0001000148415858ULL };   /* LULZ, OHBC, JODI, HAXX */
+        s32 e = WII_Initialize();
+        for (unsigned i = 0; e >= 0 && i < sizeof hbc_ids / sizeof hbc_ids[0]; i++)
+            WII_LaunchTitle(hbc_ids[i]);    /* si sale bien no vuelve */
+        /* no hay Homebrew Channel instalado: al menu de la Wii. Sin stub, exit() ya vuelve al menu de la Wii, igual que
+         * "Menu de Wii" cuando no se puede llamar directo (sin menu de la Wii instalado, p. ej. Dolphin, la llamada directa falla). */
+        u32 tmd = 0;
+        if (ES_GetStoredTMDSize(0x0000000100000002ULL, &tmd) >= 0 && tmd > 0) SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
+    }
     return 0;
 }
