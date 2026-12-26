@@ -1887,7 +1887,7 @@ static void soft_reset(void) {
 /* v1.8.5: 1 si la app la abrio el Homebrew Channel (stub de recarga en 0x80001800) */
 static int hbc_stub_present(void) {
     const volatile u32 *stub = (const volatile u32 *)0x80001800;
-    return hbc_stub_words(stub[1], stub[2], stub[3]);   /* v1.8.6: misma comprobacion, ahora en wad_save.h */
+    return hbc_stub_words(stub[1], stub[2], stub[3]);   /* v1.8.5: misma comprobacion, ahora en wad_save.h */
 }
 
 int main(int argc, char **argv) {
@@ -1932,7 +1932,7 @@ int main(int argc, char **argv) {
     ui_set_backdrop(draw_home);
     rebuild_filter();
     home_cfg_load();     /* v1.8.3: vibracion y sonido de la interfaz */
-    home_first_run();    /* v1.8.3: la primera vez: pantalla de datos de guardado (v1.8.6: solo en el canal WAD) */
+    home_first_run();    /* v1.8.3: la primera vez: pantalla de datos de guardado (v1.8.5: solo en el canal WAD) */
     int net;
 restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver soft_reset) */
     net = intro_run();

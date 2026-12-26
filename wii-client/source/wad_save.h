@@ -1,5 +1,5 @@
 /*
- * wad_save.h - v1.8.6: la pantalla de datos de guardado aparece solo en el canal WAD.
+ * wad_save.h - v1.8.5: la pantalla de datos de guardado aparece solo en el canal WAD.
  *
  * La app corre como su canal WAD instalado (TTVW) solo si no hay stub de recarga del Homebrew Channel en 0x80001800
  * y ES_GetTitleID devuelve el Title ID propio. Desde el Homebrew Channel (hay stub) o con un .dol suelto (otro titulo,
