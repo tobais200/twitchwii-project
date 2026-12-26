@@ -466,6 +466,17 @@ static int nav(int f, u32 d) {
         [F_YES] = { F_YES, F_YES, F_YES, F_NO },            [F_NO] = { F_NO, F_NO, F_YES, F_NO } };
     return to[f][d & WPAD_BUTTON_UP ? 0 : d & WPAD_BUTTON_DOWN ? 1 : d & WPAD_BUTTON_LEFT ? 2 : 3];
 }
+/* v1.8.5: Arriba desde "Homebrew Channel" vuelve al boton de arriba que tenia el foco antes ("Menu de Wii" o "Reiniciar").
+ * top = el ultimo de esos dos que tuvo el foco; al abrir el menu, o al subir desde la barra de abajo, es "Menu de Wii". */
+static int nav_top(int f, u32 d, int top) {
+    if (f == F_HBC && (d & WPAD_BUTTON_UP) && (top == F_MENU || top == F_RESET)) return top;
+    return nav(f, d);
+}
+static int remember_top(int top, int prev, int now) {
+    if (now == F_MENU || now == F_RESET) return now;          /* cruceta izquierda/derecha o puntero sobre uno de los dos */
+    if (now == F_HBC && prev == F_REMOTE) return F_MENU;      /* se subio desde la barra de abajo */
+    return top == F_RESET ? F_RESET : F_MENU;
+}
 #define ANIM_MS 230
 #define RECON_MAX_MS 30000
 u32 home_menu_open(void) {
@@ -480,7 +491,7 @@ u32 home_menu_open(void) {
     if (mine) canvas = mine;
     else dlog("menu HOME: sin memoria para el lienzo propio; se redibuja la pantalla al cerrar");
     dlog("menu HOME: abierto (desde '%s', video %d%s)", where, tp_state(), tp_paused() ? ", ya en pausa" : "");
-    int we_paused = 0, watch = wii_fx_set_menu(1), mode = M_MAIN, ask = 0, focus = F_MENU, last = -2, closing = 0, dirty = 1, down = -1, ret = 0, bats[4];
+    int we_paused = 0, watch = wii_fx_set_menu(1), mode = M_MAIN, ask = 0, focus = F_MENU, last = -2, closing = 0, dirty = 1, down = -1, ret = 0, bats[4], top_back = F_MENU;
     int px = -1, py = -1, pv = -1, pick = HOME_EXIT_NONE, unsaved = 0, nconn = 0;
     float hot[F_N] = { 0 }, st = 0.f, lift = 0.f;
     u64 t0 = gettime(), tc = 0, tb = 0, tdown = 0, trec = 0, tconn = 0;
@@ -512,9 +523,11 @@ u32 home_menu_open(void) {
         } else if (!closing && !tdown) {
             static const signed char lo[3] = { F_CLOSE, F_MINUS, F_YES }, hi[3] = { F_REMOTE, F_BACK, F_NO };
             int cur;
-            if (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) focus = nav(focus, d);
+            int prev = focus;
+            if (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) focus = nav_top(focus, d, top_back);
             cur = focus;
             if (in_ptr.valid) { cur = -1; for (int k = lo[mode]; k <= hi[mode]; k++) if (hit(b[k].x, b[k].y, b[k].w, b[k].h)) cur = focus = k; }
+            if (mode == M_MAIN) top_back = remember_top(top_back, prev, focus);
             if (cur != last) { if (cur >= 0 && last != -2) { wii_fx_play(WII_SFX_HOVER); if (in_ptr.valid) wii_fx_rumble(25); } last = cur; dirty = 1; }
             if (d & WPAD_BUTTON_HOME) act = F_CLOSE;
             else if (d & WPAD_BUTTON_B) act = mode == M_ASK ? F_NO : mode == M_SET ? F_BACK : F_CLOSE;
