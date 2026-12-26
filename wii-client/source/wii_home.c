@@ -464,17 +464,20 @@ static int nav(int f, u32 d) {
         [F_ON] = { F_MINUS, F_RECON, F_ON, F_OFF },         [F_OFF] = { F_PLUS, F_RECON, F_ON, F_OFF },
         [F_RECON] = { F_ON, F_BACK, F_RECON, F_RECON },     [F_BACK] = { F_RECON, F_BACK, F_BACK, F_BACK },
         [F_YES] = { F_YES, F_YES, F_YES, F_NO },            [F_NO] = { F_NO, F_NO, F_YES, F_NO } };
+    if (f < 0 || f >= F_N) return F_MENU;   /* sin boton con el foco (p. ej. -1): se arranca desde "Menu de Wii" */
     return to[f][d & WPAD_BUTTON_UP ? 0 : d & WPAD_BUTTON_DOWN ? 1 : d & WPAD_BUTTON_LEFT ? 2 : 3];
 }
 /* v1.8.5: Arriba desde "Homebrew Channel" vuelve al boton de arriba que tenia el foco antes ("Menu de Wii" o "Reiniciar").
  * top = el ultimo de esos dos que tuvo el foco; al abrir el menu, o al subir desde la barra de abajo, es "Menu de Wii". */
 static int nav_top(int f, u32 d, int top) {
+    if (f < 0 || f >= F_N) return F_MENU;
     if (f == F_HBC && (d & WPAD_BUTTON_UP) && (top == F_MENU || top == F_RESET)) return top;
     return nav(f, d);
 }
 static int remember_top(int top, int prev, int now) {
     if (now == F_MENU || now == F_RESET) return now;          /* cruceta izquierda/derecha o puntero sobre uno de los dos */
     if (now == F_HBC && prev == F_REMOTE) return F_MENU;      /* se subio desde la barra de abajo */
+    if (now < 0 || now >= F_N) return top == F_RESET ? F_RESET : F_MENU;   /* ningun boton con el foco: se conserva */
     return top == F_RESET ? F_RESET : F_MENU;
 }
 #define ANIM_MS 230
@@ -524,6 +527,7 @@ u32 home_menu_open(void) {
             static const signed char lo[3] = { F_CLOSE, F_MINUS, F_YES }, hi[3] = { F_REMOTE, F_BACK, F_NO };
             int cur;
             int prev = focus;
+            if (focus < 0 || focus >= F_N) focus = F_MENU;   /* el puntero no esta sobre ningun boton: la cruceta arranca desde "Menu de Wii" */
             if (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) focus = nav_top(focus, d, top_back);
             cur = focus;
             if (in_ptr.valid) { cur = -1; for (int k = lo[mode]; k <= hi[mode]; k++) if (hit(b[k].x, b[k].y, b[k].w, b[k].h)) cur = focus = k; }
