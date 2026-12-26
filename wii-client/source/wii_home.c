@@ -527,7 +527,7 @@ u32 home_menu_open(void) {
             static const signed char lo[3] = { F_CLOSE, F_MINUS, F_YES }, hi[3] = { F_REMOTE, F_BACK, F_NO };
             int cur;
             int prev = focus;
-            if (focus < 0 || focus >= F_N) focus = F_MENU;   /* el puntero no esta sobre ningun boton: la cruceta arranca desde "Menu de Wii" */
+            if ((d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) && (focus < 0 || focus >= F_N)) focus = F_MENU;   /* al pulsar la cruceta sin boton con el foco: se arranca desde "Menu de Wii" */
             if (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) focus = nav_top(focus, d, top_back);
             cur = focus;
             if (in_ptr.valid) { cur = -1; for (int k = lo[mode]; k <= hi[mode]; k++) if (hit(b[k].x, b[k].y, b[k].w, b[k].h)) cur = focus = k; }
