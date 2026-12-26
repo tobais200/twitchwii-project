@@ -1,6 +1,7 @@
 /*
  * wii_home.h - pantallas de sistema al estilo de la Wii (v1.8.3), iguales en KickWii y TwitchWii:
- *   - "datos de guardado": la primera vez que se abre la app crea los datos de guardado (banner.bin en la NAND en el canal WAD; save.dat en SD/USB desde el HBC) y lo avisa;
+ *   - "datos de guardado": solo en el canal WAD (v1.8.6), la primera vez que se abre crea los datos de guardado (banner.bin en la NAND;
+ *     save.dat en SD/USB si la NAND falla) y lo avisa. Desde el Homebrew Channel o un .dol suelto no se muestra;
  *   - menu HOME: se abre con el boton HOME en cualquier pantalla (tambien mirando un directo, un VOD o un clip).
  *
  * El menu corre dentro de in_poll(), que es por donde pasan los botones de TODAS las pantallas: al cerrarse, la
@@ -16,7 +17,7 @@
 enum { HOME_EXIT_NONE = 0, HOME_EXIT_MENU, HOME_EXIT_RESET, HOME_EXIT_HBC };
 
 void home_cfg_load(void);        /* vibracion / sonido guardados (efectos.txt) */
-void home_first_run(void);       /* datos de guardado (banner.bin en la NAND o save.dat en SD/USB), solo si todavia no existen */
+void home_first_run(void);       /* canal WAD: datos de guardado (banner.bin en la NAND o save.dat en SD/USB), solo si todavia no existen */
 u32  home_menu_open(void);       /* la llama in_poll(): 0 = se cerro y se sigue; WPAD_BUTTON_HOME = salir / reiniciar */
 int  home_exit_mode(void);       /* HOME_EXIT_* elegido en el menu */
 void home_exit_clear(void);      /* el reinicio ya empezo: HOME vuelve a abrir el menu */

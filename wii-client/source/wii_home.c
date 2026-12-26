@@ -16,6 +16,8 @@
 #include "home_art.h"
 #include "guard.h"
 #include "dlog.h"
+#include "wad_save.h"
+#include <ogc/es.h>
 
 void tp_service(void) __attribute__((weak));      /* solo TwitchWii: vigilante del video con capas abiertas */
 
@@ -274,7 +276,7 @@ static void save_text(int cx, int cy, const char *s, int maxw, int rewrap) {
     for (int i = 0; i < n; i++) text(cx, cy + (2 * i - n + 1) * 31 / 2, ln[i], 3, maxw, 0, LV(0xFAFAFC));
 }
 #define NO_NAND "sin nand"       /* marca en save.dat: la NAND fallo, no volver a mostrar la pantalla cada vez */
-/* canal WAD: banner.bin en la NAND (se ve en Gestion de datos). Desde el Homebrew Channel, o si la NAND falla: save.dat en SD/USB */
+/* v1.8.6: solo se llega aca desde el canal WAD: banner.bin en la NAND (se ve en Gestion de datos); si la NAND falla: save.dat en SD/USB */
 static int save_create(void) {
     char line[96], back[96]; int nand = nandfs_dir()[0] != 0;
     if (nand) {
@@ -286,8 +288,25 @@ static int save_create(void) {
     dlog("guardado: no se pudo escribir (sin SD/USB o protegida); se sigue igual");
     return 0;
 }
+/* v1.8.6: 1 solo si la app corre como su canal WAD instalado (sin stub del Homebrew Channel y Title ID propio) */
+static int running_as_wad(void) {
+    const volatile u32 *stub = (const volatile u32 *)0x80001800;
+    u64 tid = 0;
+    s32 e;
+#ifdef TV_TITLE_ID
+    e = ES_GetTitleID(&tid);
+    return save_screen_for_wad(hbc_stub_words(stub[1], stub[2], stub[3]), e, tid, TV_TITLE_ID);
+#else
+    (void)stub; (void)tid; (void)e;
+    return 0;
+#endif
+}
 void home_first_run(void) {
     char msg[320], line[160];
+    if (!running_as_wad()) {                     /* v1.8.6: desde el Homebrew Channel o un .dol suelto no hay pantalla de guardado */
+        dlog("guardado: no es el canal WAD, sin pantalla de datos de guardado");
+        return;
+    }
     int nand = nandfs_dir()[0] != 0, old = sh_cfg_read(SAVE_FILE, line, sizeof line) != 0;
     if (nand ? nandfs_banner_ok(SAVE_BANNER_SIZE) : old) return; /* ya hay datos: directo a la app */
     if (nand && old && strstr(line, NO_NAND)) { save_create(); return; }
