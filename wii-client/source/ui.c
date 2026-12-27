@@ -280,7 +280,7 @@ static void busy_draw(void) {
     ui_panel(x, y, w, h, busy_title);
     ui_spinner(x + 44, y + 92, 16);
     gfx_text_fit(&font_body, x + 78, y + 72, busy_msg, C_TEXT, w - 96);
-    gfx_text(&font_small, x + 78, y + 100, home_txt_cancel_hint(), C_FAINT);
+    gfx_text(&font_small, x + 78, y + 100, home_menu_enabled() ? home_txt_cancel_hint() : T("HOME = cancelar"), C_FAINT);   /* v1.8.5: sin menu HOME (zip) HOME cancela, como antes */
     ui_present();
     busy_last = gettime();
 }

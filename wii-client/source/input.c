@@ -73,7 +73,7 @@ static u32 map_gc(u16 g) {
     if (g & PAD_TRIGGER_Z) d |= WPAD_BUTTON_MINUS;
     if (g & PAD_BUTTON_X) d |= WPAD_BUTTON_1;
     if (g & PAD_BUTTON_Y) d |= WPAD_BUTTON_2;
-    if (g & PAD_TRIGGER_L) d |= WPAD_BUTTON_HOME;   /* v1.8.3: el mando de GameCube no tiene HOME: L abre el menu */
+    if ((g & PAD_TRIGGER_L) && home_menu_enabled()) d |= WPAD_BUTTON_HOME;   /* v1.8.3: el mando de GameCube no tiene HOME: L abre el menu (v1.8.5: solo en el canal WAD) */
     return d;
 }
 
@@ -173,6 +173,7 @@ void in_flush(void) {
 u32 in_poll(void) {
     u32 d = in_poll_raw();
     if (input_owner != LWP_THREAD_NULL && LWP_GetSelf() != input_owner) return d;
+    if (!home_menu_enabled()) { home_pend = 0; return d; }   /* v1.8.5: zip (HBC / .dol suelto): sin menu HOME, HOME llega a la pantalla como antes */
     if (home_exit_mode()) return d | WPAD_BUTTON_HOME;
     if (home_pend || (d & WPAD_BUTTON_HOME)) { home_pend = 0; return home_menu_open(); }
     return d;

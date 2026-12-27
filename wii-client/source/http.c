@@ -153,7 +153,7 @@ int sh_request(const char *method, const char *url, const char *const *headers,
     curl_easy_cleanup(curl);
     curl_slist_free_all(hl);
     if (r->res != CURLE_OK) {
-        if (r->res == CURLE_ABORTED_BY_CALLBACK) snprintf(r->err, sizeof(r->err), "%s", home_txt_cancelled());
+        if (r->res == CURLE_ABORTED_BY_CALLBACK) snprintf(r->err, sizeof(r->err), "%s", home_menu_enabled() ? home_txt_cancelled() : T("Cancelado (HOME)."));   /* v1.8.5: texto de antes sin menu HOME (zip) */
         else snprintf(r->err, sizeof(r->err), "curl %d: %s. %s", r->res, curl_easy_strerror(r->res), errbuf);
     }
     return r->res;

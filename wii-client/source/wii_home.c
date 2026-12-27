@@ -288,19 +288,25 @@ static int save_create(void) {
     dlog("guardado: no se pudo escribir (sin SD/USB o protegida); se sigue igual");
     return 0;
 }
+static int wad_cached = -1;   /* v1.8.5: resultado guardado de running_as_wad() (-1 = todavia no se consulto) */
 /* v1.8.5: 1 solo si la app corre como su canal WAD instalado (sin stub del Homebrew Channel y Title ID propio) */
 static int running_as_wad(void) {
+    if (wad_cached >= 0) return wad_cached;
     const volatile u32 *stub = (const volatile u32 *)0x80001800;
     u64 tid = 0;
     s32 e;
 #ifdef TV_TITLE_ID
     e = ES_GetTitleID(&tid);
-    return save_screen_for_wad(hbc_stub_words(stub[1], stub[2], stub[3]), e, tid, TV_TITLE_ID);
+    wad_cached = save_screen_for_wad(hbc_stub_words(stub[1], stub[2], stub[3]), e, tid, TV_TITLE_ID);
 #else
     (void)stub; (void)tid; (void)e;
-    return 0;
+    wad_cached = 0;
 #endif
+    return wad_cached;
 }
+/* v1.8.5: el menu HOME solo existe en el canal WAD (TTVW). Desde el zip (Homebrew Channel o .dol suelto) HOME vuelve a
+ * hacer lo de antes del menu HOME: se le pasa a la pantalla actual, que sale de la app (o cancela / vuelve). */
+int home_menu_enabled(void) { return running_as_wad(); }
 void home_first_run(void) {
     char msg[320], line[160];
     if (!running_as_wad()) {                     /* v1.8.5: desde el Homebrew Channel o un .dol suelto no hay pantalla de guardado */

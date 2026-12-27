@@ -1419,7 +1419,7 @@ static int watch_frame(int input, int ptrmv) {
 
 /* ---------------------------------------------------------------- ajustes */
 /* Help and About are translated paragraph by paragraph (i18n.c: tr_join). */
-static const char *const help_parts[] = {
+static const char *help_parts[] = {   /* v1.8.5: la linea de HOME cambia si no hay menu HOME (zip) */
     "CONTROLES\n",
     "Puntero + A: elegir tarjeta, pesta\xc3\xb1" "a o bot\xc3\xb3n.  Cruceta: moverse.\n",
     "1: buscar (teclado en pantalla).  2: actualizar.  -: cambiar idioma.  B: ajustes / volver.\n",
@@ -1455,7 +1455,12 @@ static const char *const about_parts[] = {
     "Reproductor, gr\xc3\xa1" "ficos y red reutilizados de KickWii.",
     NULL };
 static char help_buf[6144], about_buf[4096];
-static const char *help_text(void) { tr_join(help_buf, sizeof(help_buf), help_parts); return help_buf; }
+static const char *help_text(void) {
+    /* v1.8.5: desde el zip (sin menu HOME) la ayuda vuelve a decir "HOME salir", como antes del menu HOME */
+    for (int i = 0; help_parts[i]; i++)
+        if (!home_menu_enabled() && strstr(help_parts[i], "HOME men\xc3\xba HOME.")) help_parts[i] = "1 escribir, - seguir, 2 suscribirse, puntero+A en los botones del chat, A muestra u oculta la barra en pantalla completa, HOME salir.\n";
+    tr_join(help_buf, sizeof(help_buf), help_parts); return help_buf;
+}
 static const char *about_text(void) {
     int n = snprintf(about_buf, sizeof(about_buf), "TwitchWii " TV_VERSION);
     tr_join(about_buf + n, sizeof(about_buf) - n, about_parts);
