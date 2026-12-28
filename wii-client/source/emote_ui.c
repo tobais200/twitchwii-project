@@ -152,7 +152,9 @@ int chat_rich(const void *fp, int x, int y, int maxw, const tchat_t *m, u32 name
         } else if (g->kind == ESEG_SPACE) t[nt++] = (tok_t){ s, 1, spw, 1, NULL, NULL, textcol };
         else t[nt++] = (tok_t){ s, g->len, sub_w(f, s, g->len), 0, NULL, NULL, textcol };
     }
-    int lh = any ? LH_EMO : LH_TXT, ty = any ? 3 : 0, cx = 0, line = 0;
+    /* v1.8.6: sin emotes cargados, respetar el alto de la fuente del chat (Mediano 17 / Grande 19) */
+    int txt_lh = f->line_h + 1; if (txt_lh < LH_TXT) txt_lh = LH_TXT;
+    int lh = any ? (LH_EMO > txt_lh ? LH_EMO : txt_lh) : txt_lh, ty = any ? 3 : 0, cx = 0, line = 0;
     rich_w = 0;
     for (i = 0; i < nt; i++) {
         tok_t *k = &t[i];

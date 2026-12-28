@@ -53,6 +53,7 @@ int  k_nlangs = sizeof(k_langs) / sizeof(k_langs[0]);
 _Static_assert(sizeof(k_langs) == sizeof(k_lang_native), "language tables must match");
 int  k_show_mature = 0;
 int  k_chat_on = 1;
+int  k_chat_size = 0;
 int  k_last_mock = 0;
 char k_notice[200] = "";
 const char *pm_name(int i) {
@@ -158,6 +159,7 @@ void cfg_load(void) {
     }
     if (sh_cfg_read("filtro.txt", b, sizeof(b))) k_show_mature = !strcmp(b, "mostrar-todo");
     if (sh_cfg_read("chat.txt", b, sizeof(b))) k_chat_on = strcmp(b, "no") != 0;
+    if (sh_cfg_read("chat-tamano.txt", b, sizeof(b))) k_chat_size = !strcmp(b, "mediano") ? 1 : !strcmp(b, "grande") ? 2 : 0;
 }
 void cfg_save(void) {
     if (k_play_mode < 0 || k_play_mode >= PM_N) k_play_mode = PM_PROXY;
@@ -170,6 +172,7 @@ void cfg_save(void) {
     if (ui_lang_explicit) sh_cfg_write("idioma-interfaz.txt", lang_code(ui_lang));
     sh_cfg_write("filtro.txt", k_show_mature ? "mostrar-todo" : "ocultar-18-y-apuestas");
     sh_cfg_write("chat.txt", k_chat_on ? "si" : "no");
+    sh_cfg_write("chat-tamano.txt", k_chat_size == 1 ? "mediano" : k_chat_size == 2 ? "grande" : "pequeno");
 }
 
 /* ------------------------------------------------------------------ HTTP */

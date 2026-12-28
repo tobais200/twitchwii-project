@@ -29,12 +29,12 @@ INCLUDES	:=
 # options for code generation
 #---------------------------------------------------------------------------------
 
-CFLAGS	= -g -O2 -Wall $(EXTRA_CFLAGS) $(MACHDEP) $(INCLUDE)
+CFLAGS	= -g -Os -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall $(EXTRA_CFLAGS) $(MACHDEP) $(INCLUDE)
 CXXFLAGS	=	$(CFLAGS)
 
 # Path stays correct when this Makefile is re-invoked from build/.
 # Custom script places ff_tx_tab_* in a MEM2 NOLOAD section.
-LDFLAGS	=	-g $(MACHDEP) -Wl,--wrap=mkdir,--wrap=_rename_r -Wl,-Map,$(notdir $@).map -T$(TWITCHWII_MKDIR)ld/twitchwii.ld $(EXTRA_LDFLAGS)
+LDFLAGS	=	-g $(MACHDEP) -Wl,--gc-sections -Wl,--wrap=mkdir,--wrap=_rename_r -Wl,-Map,$(notdir $@).map -T$(TWITCHWII_MKDIR)ld/twitchwii.ld $(EXTRA_LDFLAGS)
 
 
 #---------------------------------------------------------------------------------
@@ -161,3 +161,6 @@ $(OFILES_SOURCES) : $(HFILES)
 #---------------------------------------------------------------------------------
 endif
 #---------------------------------------------------------------------------------
+
+# Keep -O2 on hot video/audio/graphics paths while optimizing the rest for size (-Os)
+tvplayer.o gfx.o aud_conv.o image_decode.o: CFLAGS += -O2

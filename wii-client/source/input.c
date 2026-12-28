@@ -7,6 +7,7 @@
 #include <ogc/lwp_watchdog.h>
 #include <wiiuse/wpad.h>
 #include <wiikeyboard/keyboard.h>
+#include <wiikeyboard/wsksymdef.h>
 #include <ogc/lwp.h>
 #include <math.h>
 #include "tv.h"
@@ -257,10 +258,15 @@ u32 in_poll_raw(void) {
         while (KEYBOARD_GetEvent(&ev) > 0) {
             if (ev.type != KEYBOARD_PRESSED) continue;
             int s = ev.symbol;
-            if (s == 0x08 || s == 0x7F) s = 8;
-            else if (s == 0x0D || s == 0x0A) s = 13;
+            if (s == KS_Up || s == KS_KP_Up) { d |= WPAD_BUTTON_UP; continue; }
+            if (s == KS_Down || s == KS_KP_Down) { d |= WPAD_BUTTON_DOWN; continue; }
+            if (s == KS_Left || s == KS_KP_Left) { d |= WPAD_BUTTON_LEFT; continue; }
+            if (s == KS_Right || s == KS_KP_Right) { d |= WPAD_BUTTON_RIGHT; continue; }
+            if (s == 0x08 || s == 0x7F || s == KS_KP_Delete) s = 8;
+            else if (s == 0x0D || s == 0x0A || s == KS_KP_Enter) s = 13;
             else if (s == 0x1B) s = 27;
-            else if (s < 32 || s > 126) continue;
+            else if (s >= KS_KP_Space && s <= KS_KP_9) s &= 0x7F;
+            else if ((s < 32 || s > 126) && (s < 160 || s > 255)) continue;
             push_key(s);
         }
     }

@@ -2053,6 +2053,13 @@ static void wd_tick(void) {
         last_show_t = last_clk_move = now;
         return;
     }
+    /* v1.8.6: si se corta el Wi-Fi o la transmision en vivo cae a TP_ERROR, reintentar hasta 5 veces (cancelable con B/HOME) */
+    if (pstate == TP_ERROR && !vod_mode && !abort_req && restart_streak < 5 &&
+        last_code != 401 && last_code != 403 && last_code != 404 &&
+        strcmp(perr, T("Sin memoria.")) != 0) {
+        wd_restart(N_("red ca\xc3\xad" "da"));
+        return;
+    }
     if (pstate != TP_PLAYING) { last_show_t = last_clk_move = now; return; }
     if (has_audio) {
         int v = 0; double c = tp_clock(&v);

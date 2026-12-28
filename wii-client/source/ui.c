@@ -490,7 +490,7 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
             if (key == 13) done = 1;
             else if (key == 27) done = 0;
             else if (key == 8) kb_back(buf, &len);
-            else if (key >= 32 && key < 127) {
+            else if ((key >= 32 && key < 127) || (key >= 160 && key <= 255)) {
                 int kch = key;
                 if (accent) { int m = kb_accent_apply(kch, shift); if (m) { kch = m; accent = 0; } }
                 kb_char(buf, max, &len, kch);
@@ -1015,7 +1015,7 @@ int sui_text_input_dock(const char *placeholder, char *buf, int max, int px, int
             if (key == 13) done = 1;
             else if (key == 27) done = 0;
             else if (key == 8) kb_back(buf, &len);
-            else if (key >= 32 && key < 127) {
+            else if ((key >= 32 && key < 127) || (key >= 160 && key <= 255)) {
                 int kch = key;
                 if (accent) { int m = kb_accent_apply(kch, shift); if (m) { kch = m; accent = 0; } }
                 kb_char(buf, max, &len, kch);

@@ -206,7 +206,10 @@ static int cats_h(void) { return 28 + cat_cw() * 4 / 3 + 48; }
 #define HS_GAP 12
 #define HS_HDR_H 40
 #define HS_PITCH 140
-static int strips_off(void) { return CAR_H + (nhome_cats ? cats_h() : 0) + HS_HDR_H; }
+#define REC_H 64
+static int recents_h(void) { return recent_count() > 0 ? REC_H : 0; }
+static int rec_sel = 0, rec_sc = 0, rec_sc_t = 0;
+static int strips_off(void) { return CAR_H + recents_h() + (nhome_cats ? cats_h() : 0) + HS_HDR_H; }
 static int strip_top(int k) { return strips_off() + k * HS_PITCH; }
 static int home_extra(void) {
     if (screen != SCR_HOME) return 0;
@@ -259,7 +262,7 @@ static int draw_more(int x, int y, int focus) {
     return ui_click(x, y, w, MORE_H);
 }
 
-enum { HA_NONE = 0, HA_OPEN, HA_OPENCAR, HA_MORE, HA_LANG, HA_REFRESH, HA_CAT, HA_BACKCAT, HA_OPENCAT, HA_ALLCATS, HA_WATCHNOW, HA_STRIP, HA_STRIPALL };
+enum { HA_NONE = 0, HA_OPEN, HA_OPENCAR, HA_MORE, HA_LANG, HA_REFRESH, HA_CAT, HA_BACKCAT, HA_OPENCAT, HA_ALLCATS, HA_WATCHNOW, HA_STRIP, HA_STRIPALL, HA_RECENT };
 static int h_act = HA_NONE, h_arg = 0;
 
 static int grid_content(void) {
@@ -381,6 +384,68 @@ static void draw_cat_header(int top) {
 }
 /* interfaz nueva: fila de categorias del Inicio tambien con la cruceta (Arriba desde la primera fila de directos) */
 static int hcsel = 0;   /* hrow: main.c (tiras) */
+/* v1.8.6: fila horizontal de canales vistos recientemente (Recientes) */
+static void draw_recents(int top) {
+    int n = recent_count();
+    if (n <= 0) return;
+    if (top + REC_H < VIEW_Y || top >= CONTENT_B) return;
+    text_bold(&font_bold, MX, top + 2, T("Recientes"), C_TEXT);
+    int pw = 128, ph = 32, gap = 8, step = pw + gap;
+    int content = n * step - gap;
+    int maxs = content > MW ? content - MW : 0;
+    if (rec_sel >= n) rec_sel = n - 1;
+    if (rec_sel < 0) rec_sel = 0;
+    if (hrow == 3 && !in_ptr.valid) {
+        int fx = rec_sel * step;
+        if (fx < rec_sc_t) rec_sc_t = fx;
+        if (fx + pw > rec_sc_t + MW) rec_sc_t = fx + pw - MW;
+    }
+    if (rec_sc_t > maxs) rec_sc_t = maxs;
+    if (rec_sc_t < 0) rec_sc_t = 0;
+    rec_sc += (rec_sc_t - rec_sc) / 3;
+    if (abs(rec_sc_t - rec_sc) < 3) rec_sc = rec_sc_t;
+    int ry = top + 24;
+    if (maxs > 0 && in_ptr.valid && in_ptr.y >= ry - 4 && in_ptr.y < ry + ph + 4) {
+        if (in_ptr.x >= MX && in_ptr.x < MX + 24 && rec_sc_t > 0) rec_sc_t -= 8;
+        else if (in_ptr.x >= MX + MW - 24 && in_ptr.x < MX + MW && rec_sc_t < maxs) rec_sc_t += 8;
+    }
+    int cx0, cy0, cx1, cy1;
+    gfx_get_clip(&cx0, &cy0, &cx1, &cy1);
+    gfx_clip(MX - 2, ry - 4, MW + 4, ph + 8);
+    for (int i = 0; i < n; i++) {
+        const recent_t *rc = recent_get(i);
+        if (!rc) continue;
+        int x = MX + i * step - rec_sc;
+        if (x + pw < MX - 4 || x > MX + MW + 4) continue;
+        int hov = ui_hover(x, ry, pw, ph);
+        int foc = hrow == 3 && rec_sel == i && !in_ptr.valid;
+        if (hov) { hrow = 3; rec_sel = i; }
+        gfx_rrect(x, ry, pw, ph, 8, (hov || foc) ? 0x2E2E36 : C_PANEL, 255);
+        gfx_rframe(x, ry, pw, ph, 8, (hov || foc) ? 2 : 1, (hov || foc) ? C_ACCENT : C_LINE, 255);
+        gfx_circle(x + 15, ry + ph / 2, 9, rc->color, 255);
+        /* Inicial: ASCII imprimible del nombre en mayuscula; si empieza con UTF-8 multibyte, copiar el
+         * codepoint completo; si esta vacio o es invalido, usar la inicial del slug (login ASCII). */
+        char ini[5] = { 0 };
+        {
+            unsigned char c0 = (unsigned char)rc->name[0];
+            int n = c0 < 0x80 ? 1 : (c0 & 0xE0) == 0xC0 ? 2 : (c0 & 0xF0) == 0xE0 ? 3 : (c0 & 0xF8) == 0xF0 ? 4 : 0;
+            int ok = n > 0 && c0 >= 0x20;
+            for (int k = 1; ok && k < n; k++)
+                if (((unsigned char)rc->name[k] & 0xC0) != 0x80) ok = 0;
+            if (ok && n == 1) ini[0] = (char)toupper(c0);
+            else if (ok) { memcpy(ini, rc->name, (size_t)n); ini[n] = 0; }
+            else {
+                unsigned char s0 = (unsigned char)rc->slug[0];
+                ini[0] = (s0 >= 0x20 && s0 < 0x80) ? (char)toupper(s0) : '?';
+            }
+        }
+        gfx_text_c(&font_small, x + 15, ry + ph / 2 - font_small.line_h / 2, ini, 0xFFFFFF);
+        gfx_text_fit(&font_small, x + 29, ry + (ph - font_small.line_h) / 2, rc->name, (hov || foc) ? 0xFFFFFF : C_TEXT, pw - 35);
+        if (ui_click(x, ry, pw, ph)) { h_act = HA_RECENT; h_arg = i; }
+    }
+    gfx_clip(cx0, cy0, cx1 - cx0, cy1 - cy0);
+}
+
 static int home_cat_n(void) { int m = cat_row_n(); return (cur_game[0] || !nhome_cats) ? 0 : (m < nhome_cats ? m : nhome_cats); }
 static void draw_home_cats(int top) {
     int i, maxn = cat_row_n(), cw = cat_cw(), step = MW / maxn, y = top;
@@ -663,7 +728,8 @@ static void draw_home(void) {
     else if (live_tab) draw_live_header(top + 6);
     else {
         draw_carousel(top);
-        if (nhome_cats) draw_home_cats(top + CAR_H);
+        if (recent_count() > 0) draw_recents(top + CAR_H);
+        if (nhome_cats) draw_home_cats(top + CAR_H + recents_h());
         draw_strips(top + strips_off());
     }
     for (i = 0; i < ncards; i++) {

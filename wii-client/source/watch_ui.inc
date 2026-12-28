@@ -76,6 +76,8 @@ static void draw_chat_panel(void) {
         top += sh + 2;
       }
     }
+    const Font *cf = k_chat_size == 2 ? &font_bold : (k_chat_size == 1 ? &font_body : &font_small);
+    int cstep = k_chat_size == 2 ? 19 : (k_chat_size == 1 ? 17 : 15);
     int y = watching_vod ? SCR_H - 12 : SCR_H - 84;   /* VOD: sin Seguir/Suscribirse ni campo para escribir */
     for (i = n - 1; i >= 0 && y > top; i--) {
         char buf[CHAT_TEXT_MAX + 40];
@@ -84,18 +86,18 @@ static void draw_chat_panel(void) {
         if (msgs[i].sys) snprintf(buf, sizeof(buf), "%s", msgs[i].text);
         else snprintf(buf, sizeof(buf), "%s: %s", msgs[i].name, msgs[i].text);
         char **ln = NULL; int nl = 0, hgt;
-        if (rich) hgt = chat_rich(&font_small, CHAT_X + 12, 0, CHAT_W - 24, &msgs[i], msgs[i].color, C_TEXT, 0) + 5;
-        else { nl = ui_wrap(&font_small, buf, CHAT_W - 24, &ln); hgt = nl * 15 + 5; }
+        if (rich) hgt = chat_rich(cf, CHAT_X + 12, 0, CHAT_W - 24, &msgs[i], msgs[i].color, C_TEXT, 0) + 5;
+        else { nl = ui_wrap(cf, buf, CHAT_W - 24, &ln); hgt = nl * cstep + 5; }
         if (y - hgt < top) { for (k = 0; k < nl; k++) free(ln[k]); free(ln); break; }
         y -= hgt;
-        if (rich) { chat_rich(&font_small, CHAT_X + 12, y, CHAT_W - 24, &msgs[i], msgs[i].color, C_TEXT, 1); continue; }
+        if (rich) { chat_rich(cf, CHAT_X + 12, y, CHAT_W - 24, &msgs[i], msgs[i].color, C_TEXT, 1); continue; }
         for (k = 0; k < nl; k++) {
-            int yy = y + k * 15;
-            if (msgs[i].sys) gfx_text(&font_small, CHAT_X + 12, yy, ln[k], C_FAINT);
+            int yy = y + k * cstep;
+            if (msgs[i].sys) gfx_text(cf, CHAT_X + 12, yy, ln[k], C_FAINT);
             else if (k == 0 && nl_name && !strncmp(ln[k], msgs[i].name, nl_name)) {
-                text_bold(&font_small, CHAT_X + 12, yy, msgs[i].name, msgs[i].color);
-                gfx_text(&font_small, CHAT_X + 13 + gfx_text_w(&font_small, msgs[i].name), yy, ln[k] + nl_name, C_TEXT);
-            } else gfx_text(&font_small, CHAT_X + 12, yy, ln[k], C_TEXT);
+                text_bold(cf, CHAT_X + 12, yy, msgs[i].name, msgs[i].color);
+                gfx_text(cf, CHAT_X + 13 + gfx_text_w(cf, msgs[i].name), yy, ln[k] + nl_name, C_TEXT);
+            } else gfx_text(cf, CHAT_X + 12, yy, ln[k], C_TEXT);
         }
         for (k = 0; k < nl; k++) free(ln[k]);
         free(ln);

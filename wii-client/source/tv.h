@@ -18,7 +18,7 @@
 
 #include "clock_sync.h"
 
-#define TV_VERSION "1.8.5"
+#define TV_VERSION "1.8.6"
 #define TV_UA          "Mozilla/5.0 (Nintendo Wii; U; ; 3642; es) AppleWebKit/535.19 (KHTML, like Gecko) TwitchWii/" TV_VERSION
 #define TV_CFG_DIR     "sd:/apps/TwitchWii/"
 #define TV_APP_NAME    "TwitchWii"
@@ -158,6 +158,7 @@ int         jis_null(const char *v);
 long long   jnum(const char *v);
 char       *sh_urlencode(const char *s);
 int         sh_ok(const sh_resp_t *r);
+void        sh_error_text(const sh_resp_t *r, char *out, int outsz);
 
 /* ---- twitchapi.c: modelo de datos + backends (companion / directo a gql.twitch.tv) ---- */
 enum { SRC_TWITCH = 0 };
@@ -211,10 +212,25 @@ extern int ui_lang_explicit;
 extern int  k_nlangs;
 extern int  k_show_mature;      /* 0 = ocultar +18 y apuestas (por defecto) */
 extern int  k_chat_on;          /* chat de solo lectura al ver un directo */
+extern int  k_chat_size;        /* v1.8.6: 0 = pequeno, 1 = mediano, 2 = grande */
 extern int  k_last_mock;
 extern char k_notice[200];
 void cfg_load(void);
 void cfg_save(void);
+
+/* ---- recent.c (v1.8.6): historial persistente de canales vistos ---- */
+#define RECENT_MAX 15
+typedef struct { char slug[48]; char name[48]; u32 color; } recent_t;
+void recent_load(void);
+void recent_add(const char *slug, const char *name);
+int  recent_count(void);
+const recent_t *recent_get(int i);
+
+/* ---- updater.c (v1.8.6): comprobador de actualizaciones y actualizador HBC ---- */
+const char *updater_latest(void);
+int  updater_available(void);
+int  updater_check(char *ver_out, int vsz, char *err, int esz);
+int  updater_install_hbc(char *err, int esz);
 int  tw_health(char *err, int esz);
 /* directos en vivo (24 por pagina). game = slug de categoria o "". after = cursor. */
 int  tw_live(const char *game, char *after, int asz, klist_t *out, int *more, char *err, int esz);

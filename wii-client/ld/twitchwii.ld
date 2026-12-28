@@ -93,17 +93,18 @@ SECTIONS {
 		*(.sbss2 .sbss2.* .gnu.linkonce.sb2.*)
 	} :data = 0
 
-	/* Exception frame header */
-	.eh_frame_hdr : ALIGN_WITH_INPUT {
-		*(.eh_frame_hdr)
-		*(.eh_frame_entry .eh_frame_entry.*)
+	/* v1.8.6: pure C project (no C++ exceptions/unwinding): keep only crtbegin/crtend 4-byte sentinels, drop 470 KB of library .eh_frame */
+	.eh_frame : ALIGN_WITH_INPUT {
+		KEEP( *crtbegin*.o(.eh_frame) )
+		KEEP( *crtend*.o(.eh_frame) )
 	} :data = 0
 
-	/* Exception frame information */
-	.eh_frame : ALIGN_WITH_INPUT {
-		KEEP( *(.eh_frame) )
+	/DISCARD/ : {
+		*(.eh_frame_hdr)
+		*(.eh_frame_entry .eh_frame_entry.*)
+		*(.eh_frame)
 		*(.eh_frame.*)
-	} :data = 0
+	}
 
 	/* GCC language agnostic exception table */
 	.gcc_except_table : ALIGN_WITH_INPUT {
