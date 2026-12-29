@@ -1681,7 +1681,8 @@ static void *dmx_thread_body(void *arg) {
     double sj_old[2] = { 0, 0 }, sj_age[2] = { 0, 0 }, sj_key[2] = { 0, 0 };
     double base_raw[2] = { 0, 0 };   /* ultimo PTS con paso normal, antes de un hueco o salto */
     int base_steps[2] = { 0, 0 };
-    int base_hold[2] = { 0, 0 };  /* hubo un paso irregular: no tomar como base lo que sigue */
+    int base_hold[2] = { 0, 0 };  /* hubo un paso irregular reciente: conservar la linea anterior */
+    double base_age[2] = { 0, 0 }; /* tiempo que lleva retenida la base */
 #define TL_JUMP 1.0
     u64 t_start = gettime();
     (void)arg;
@@ -1738,99 +1739,128 @@ static void *dmx_thread_body(void *arg) {
                 int S = ct == AVMEDIA_TYPE_VIDEO, O = !S;
                 double tbs = av_q2d(st->time_base);
                 double raw = (pk->dts != AV_NOPTS_VALUE ? pk->dts : pk->pts) * tbs;
+                int base_rebase = 0;
                 if (!rawok[S]) { off[S] = rawok[O] ? off[O] : 0.0; pn[O] = 0; sj_wait[S] = 0; }
                 else {
-                if (sj_wait[S]) {
-                    /* confirmar o deshacer la union chica: volver a la linea anterior = seguir desde antes de la union */
-                    double cst = (pk->duration > 0) ? pk->duration * tbs : 0.04;
-                    if (cst <= 0 || cst > 0.5) cst = 0.04;
-                    double back_err = fabs(raw - (base_raw[S] + (base_steps[S] + 1) * cst));
-                                        sj_age[S] += fabs(raw - rawlast[S]);
-                    if (back_err <= 0.45) {
-                        off[S] = sj_old[S]; sj_wait[S] = 0;
-                    } else if (sj_age[S] > 1.0 || fabs(raw - rawlast[S]) > TL_JUMP) {
-                        int q;
-                        for (q = 0; q < pn[O] && pq[O][q].start != sj_key[S]; q++) ;
-                        if (q < pn[O]) {
-                            memmove(&pq[O][0], &pq[O][q + 1], sizeof(pq[O][0]) * (pn[O] - q - 1));
-                            pn[O] -= q + 1;
+                    if (sj_wait[S]) {
+                        /* confirmar o deshacer la union chica: volver a la linea anterior = seguir desde antes de la union */
+                        double cst = (pk->duration > 0) ? pk->duration * tbs : 0.04;
+                        if (cst <= 0 || cst > 0.5) cst = 0.04;
+                        double back_err = fabs(raw - (base_raw[S] + (base_steps[S] + 1) * cst));
+                        sj_age[S] += fabs(raw - rawlast[S]);
+                        if (back_err <= 0.45) {
+                            off[S] = sj_old[S]; sj_wait[S] = 0;
+                            base_rebase = 1;
+                        } else if (sj_age[S] > 1.0 || fabs(raw - rawlast[S]) > TL_JUMP) {
+                            int q;
+                            for (q = 0; q < pn[O] && pq[O][q].start != sj_key[S]; q++) ;
+                            if (q < pn[O]) {
+                                memmove(&pq[O][0], &pq[O][q + 1], sizeof(pq[O][0]) * (pn[O] - q - 1));
+                                pn[O] -= q + 1;
+                            }
+                            sj_wait[S] = 0;
+                            base_rebase = 1;
                         }
-                        sj_wait[S] = 0;
                     }
-                }
-                if (fabs(raw - rawlast[S]) > TL_JUMP) {
-                    /* v1.8.7 r6: copiar el off de un salto pendiente de la otra pista solo si este PTS cayo en la
-                       linea de ese salto (dentro de su rango de PTS, con 3 s de margen). */
-                    double step = (pk->duration > 0) ? pk->duration * tbs : 0.04;
-                    if (step <= 0 || step > 0.5) step = 0.04;
-                    double cont;
-                    if (S) cont = v_last_n >= 0 ? v_last_n + step : rawlast[1] + off[1] + step;
-                    else cont = a_next >= 0 ? a_next : rawlast[0] + off[0] + step;
-                    int q, best = -1; double bd = 3.0;
-                    if (rawok[O]) for (q = 0; q < pn[O]; q++) {
-                        double lo = pq[O][q].start, hi = pq[O][q].end, d;
-                        if (lo > hi) { double t = lo; lo = hi; hi = t; }
-                        d = raw < lo ? lo - raw : raw > hi ? raw - hi : 0.0;
-                        if (d <= bd) { bd = d; best = q; }
-                    }
-                    if (best >= 0) {
-                        off[S] = pq[O][best].off;
-                        memmove(&pq[O][0], &pq[O][best + 1], sizeof(pq[O][0]) * (pn[O] - best - 1));
-                        pn[O] -= best + 1;
-                        sj_wait[S] = 0;
-                    }
-                    else {
-                        /* primera en saltar: seguir donde terminaba esta misma pista */
-                        off[S] = cont - raw;
-                        if (pn[S] == 4) { memmove(&pq[S][0], &pq[S][1], sizeof(pq[S][0]) * 3); pn[S] = 3; }
-                        pq[S][pn[S]].start = pq[S][pn[S]].end = raw;
-                        pq[S][pn[S]].off = off[S]; pq[S][pn[S]].age = 0.0; pn[S]++;
-                        dlog("linea de tiempo: salto de %.2f s en %s (PTS %.2f, esperado %.2f) -> continuo en %.2f", raw - rawlast[S], S ? "video" : "audio", raw + off[S], (S ? v_last_n : a_next), cont);
-                        off[S] = cont - raw; wr_u64(&tl_jump_t, gettime());
+                    if (fabs(raw - rawlast[S]) > TL_JUMP) {
+                        /* v1.8.7 r6: copiar el off de un salto pendiente de la otra pista solo si este PTS cayo en la
+                           linea de ese salto (dentro de su rango de PTS, con 3 s de margen). */
+                        double step = (pk->duration > 0) ? pk->duration * tbs : 0.04;
+                        if (step <= 0 || step > 0.5) step = 0.04;
+                        double cont;
+                        if (S) cont = v_last_n >= 0 ? v_last_n + step : rawlast[1] + off[1] + step;
+                        else cont = a_next >= 0 ? a_next : rawlast[0] + off[0] + step;
+                        int q, best = -1; double bd = 3.0;
+                        if (rawok[O]) for (q = 0; q < pn[O]; q++) {
+                            double lo = pq[O][q].start, hi = pq[O][q].end, d;
+                            if (lo > hi) { double t = lo; lo = hi; hi = t; }
+                            d = raw < lo ? lo - raw : raw > hi ? raw - hi : 0.0;
+                            if (d <= bd) { bd = d; best = q; }
+                        }
+                        if (best >= 0) {
+                            off[S] = pq[O][best].off;
+                            memmove(&pq[O][0], &pq[O][best + 1], sizeof(pq[O][0]) * (pn[O] - best - 1));
+                            pn[O] -= best + 1;
+                            sj_wait[S] = 0;
+                        }
+                        else {
+                            /* primera en saltar: seguir donde terminaba esta misma pista */
+                            off[S] = cont - raw;
+                            if (pn[S] == 4) { memmove(&pq[S][0], &pq[S][1], sizeof(pq[S][0]) * 3); pn[S] = 3; }
+                            pq[S][pn[S]].start = pq[S][pn[S]].end = raw;
+                            pq[S][pn[S]].off = off[S]; pq[S][pn[S]].age = 0.0; pn[S]++;
+                            dlog("linea de tiempo: salto de %.2f s en %s (PTS %.2f, esperado %.2f) -> continuo en %.2f", raw - rawlast[S], S ? "video" : "audio", raw + off[S], (S ? v_last_n : a_next), cont);
+                            off[S] = cont - raw; wr_u64(&tl_jump_t, gettime());
 
-                    }
-                } else if (pn[O] || sj_wait[S]) {
-                    /* salto chico (<= TL_JUMP): unirse solo si este PTS cayo en la linea de un salto pendiente y usarla
-                       deja la salida claramente mas continua que conservar el off actual. */
-                    int q, best = -1; double bd = 3.0;
-                    if (!sj_wait[S] && rawok[O]) for (q = 0; q < pn[O]; q++) {
-                        double lo = pq[O][q].start, hi = pq[O][q].end, d;
-                        if (lo > hi) { double t = lo; lo = hi; hi = t; }
-                        d = raw < lo ? lo - raw : raw > hi ? raw - hi : 0.0;
-                        if (d <= bd) { bd = d; best = q; }
-                    }
-                    int join = 0;
-                    if (best >= 0) {
-                        double st_step = (pk->duration > 0) ? pk->duration * tbs : 0.04;
-                        if (st_step <= 0 || st_step > 0.5) st_step = 0.04;
-                        double keep_err = fabs((raw - rawlast[S]) - st_step);
-                        double join_err = fabs((raw + pq[O][best].off) - (rawlast[S] + off[S]) - st_step);
-                        join = join_err <= 0.35 && keep_err >= join_err + 0.5;
-                    }
-                    if (join) {
-                        /* provisoria: se confirma si esta pista sigue en la linea nueva durante 1 s */
-                        sj_old[S] = off[S]; sj_age[S] = 0.0;
-                                                sj_key[S] = pq[O][best].start; sj_wait[S] = 1;
-                        off[S] = pq[O][best].off;
-                    } else {
-                        /* esta pista sigue en la linea vieja: cada salto pendiente vence a los 3 s */
-                        double adv = fabs(raw - rawlast[S]);
-                        int w = 0;
-                        for (q = 0; q < pn[O]; q++) {
-                            pq[O][q].age += adv;
-                            if (pq[O][q].age <= 3.0) pq[O][w++] = pq[O][q];
                         }
-                        pn[O] = w;
+                        /* salto real resuelto: la linea nueva es la base */
+                        base_rebase = 1;
+                    } else if (pn[O] || sj_wait[S]) {
+                        /* salto chico (<= TL_JUMP): unirse solo si este PTS cayo en la linea de un salto pendiente y usarla
+                           deja la salida claramente mas continua que conservar el off actual. */
+                        int q, best = -1; double bd = 3.0;
+                        if (!sj_wait[S] && rawok[O]) for (q = 0; q < pn[O]; q++) {
+                            double lo = pq[O][q].start, hi = pq[O][q].end, d;
+                            if (lo > hi) { double t = lo; lo = hi; hi = t; }
+                            d = raw < lo ? lo - raw : raw > hi ? raw - hi : 0.0;
+                            if (d <= bd) { bd = d; best = q; }
+                        }
+                        int join = 0;
+                        if (best >= 0) {
+                            double st_step = (pk->duration > 0) ? pk->duration * tbs : 0.04;
+                            if (st_step <= 0 || st_step > 0.5) st_step = 0.04;
+                            double keep_err = fabs((raw - rawlast[S]) - st_step);
+                            double join_err = fabs((raw + pq[O][best].off) - (rawlast[S] + off[S]) - st_step);
+                            join = join_err <= 0.35 && keep_err >= join_err + 0.5;
+                        }
+                        if (join) {
+                            /* provisoria: se confirma si esta pista sigue en la linea nueva durante 1 s */
+                            sj_old[S] = off[S]; sj_age[S] = 0.0;
+                            /* guardar la linea anterior a la irregularidad que llevo a esta union */
+                            if (base_rebase || !base_hold[S]) {
+                                base_raw[S] = rawlast[S]; base_steps[S] = 0;
+                            }
+                            base_hold[S] = 1; base_age[S] = 0.0; base_rebase = 0;
+                            sj_key[S] = pq[O][best].start; sj_wait[S] = 1;
+                            off[S] = pq[O][best].off;
+                        } else {
+                            /* esta pista sigue en la linea vieja: cada salto pendiente vence a los 3 s */
+                            double adv = fabs(raw - rawlast[S]);
+                            int w = 0;
+                            for (q = 0; q < pn[O]; q++) {
+                                pq[O][q].age += adv;
+                                if (pq[O][q].age <= 3.0) pq[O][w++] = pq[O][q];
+                            }
+                            pn[O] = w;
+                        }
                     }
-                }
                 }
                 {
                     double bst = (pk->duration > 0) ? pk->duration * tbs : 0.04;
                     if (bst <= 0 || bst > 0.5) bst = 0.04;
-                    if (!rawok[S]) { base_raw[S] = raw; base_steps[S] = 0; base_hold[S] = 0; }
-                    else if (fabs((raw - rawlast[S]) - bst) > 0.5 || fabs(raw - rawlast[S]) > TL_JUMP) base_hold[S] = 1;
-                    if (!sj_wait[S] && !base_hold[S] && fabs((raw - rawlast[S]) - bst) <= 0.5) { base_raw[S] = raw; base_steps[S] = 0; }
-                    else base_steps[S]++;
+                    int irregular = rawok[S] && (fabs((raw - rawlast[S]) - bst) > 0.5 || fabs(raw - rawlast[S]) > TL_JUMP);
+                    if (!rawok[S]) {
+                        base_raw[S] = raw; base_steps[S] = 0; base_hold[S] = 0; base_age[S] = 0.0;
+                    } else if (sj_wait[S]) {
+                        /* la union provisoria conserva su base hasta que se confirme o se deshaga */
+                        base_steps[S]++;
+                    } else if (base_rebase) {
+                        base_raw[S] = raw; base_steps[S] = 0; base_hold[S] = 0; base_age[S] = 0.0;
+                    } else if (irregular) {
+                        if (!base_hold[S]) {
+                            base_raw[S] = rawlast[S]; base_steps[S] = 1;
+                            base_hold[S] = 1; base_age[S] = 0.0;
+                        } else base_steps[S]++;
+                    } else if (base_hold[S]) {
+                        base_steps[S]++;
+                        base_age[S] += bst;
+                        /* tras un tramo corto de pasos normales, esta pista ya se estabilizo */
+                        if (base_age[S] >= 1.0) {
+                            base_raw[S] = raw; base_steps[S] = 0; base_hold[S] = 0; base_age[S] = 0.0;
+                        }
+                    } else {
+                        base_raw[S] = raw; base_steps[S] = 0;
+                    }
                 }
                 rawlast[S] = raw; rawok[S] = 1;
                 if (pn[S]) pq[S][pn[S] - 1].end = raw;
