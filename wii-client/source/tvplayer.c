@@ -1672,6 +1672,7 @@ static void *dmx_thread_body(void *arg) {
        siga justo donde terminaba lo anterior. */
     double off[2] = { 0, 0 }, rawlast[2] = { -1e18, -1e18 }, v_last_n = -1;   /* [0] audio [1] video: desplazamiento de PTS y ultimo PTS original */
     int rawok[2] = { 0, 0 };
+    int pend[2] = { 0, 0 };   /* v1.8.7 r4: pend[i] = la pista i salto y corrigio su off[], y la otra todavia no salto */
 #define TL_JUMP 1.0
     u64 t_start = gettime();
     (void)arg;
@@ -1728,17 +1729,22 @@ static void *dmx_thread_body(void *arg) {
                 int S = ct == AVMEDIA_TYPE_VIDEO, O = !S;
                 double tbs = av_q2d(st->time_base);
                 double raw = (pk->dts != AV_NOPTS_VALUE ? pk->dts : pk->pts) * tbs;
-                if (!rawok[S]) off[S] = rawok[O] ? off[O] : 0;                          /* primer paquete de esta pista: la misma linea que la otra */
+                if (!rawok[S]) { off[S] = rawok[O] ? off[O] : 0; pend[O] = 0; }         /* primer paquete de esta pista: la misma linea que la otra */
                 else if (fabs(raw - rawlast[S]) > TL_JUMP) {                            /* salto de esta pista */
-                    if (rawok[O] && fabs(raw - rawlast[O]) <= 3.0) off[S] = off[O];     /* la otra pista ya paso a la linea nueva: igual desplazamiento */
+                    /* v1.8.7 r4: antes se copiaba off[O] si el ultimo raw de la otra pista estaba a <= 3 s, aunque esa pista
+                       no hubiera saltado: los saltos entre TL_JUMP y 3 s quedaban sin corregir. Ahora se reutiliza off[O] solo
+                       si la otra pista ya salto a esta linea nueva (pend), o si ese off deja esta pista continua. */
+                    double step = (pk->duration > 0) ? pk->duration * tbs : 0.04;
+                    if (step <= 0 || step > 0.5) step = 0.04;
+                    double cont;
+                    if (S) cont = v_last_n >= 0 ? v_last_n + step : rawlast[1] + off[1] + step;   /* ultimo video + un cuadro */
+                    else cont = a_next >= 0 ? a_next : rawlast[0] + off[0] + step;               /* a_next = fin del ultimo audio */
+                    if (rawok[O] && (pend[O] || fabs((raw + off[O]) - cont) <= TL_JUMP)) {
+                        off[S] = off[O]; pend[O] = 0; pend[S] = 0;                              /* la otra pista ya paso a la linea nueva: igual desplazamiento */
+                    }
                     else {                                                              /* primera en saltar: seguir donde terminaba lo anterior */
-                        /* v1.8.7 r3: el ancla sale de la propia pista que salta (el video se demuxea adelantado, asi que
-                           max(a_next, v_last_n) adelantaba el audio). La otra pista reutiliza este mismo off[] cuando salta. */
-                        double step = (pk->duration > 0) ? pk->duration * tbs : 0.04;
-                        if (step <= 0 || step > 0.5) step = 0.04;
-                        double cont;
-                        if (S) cont = v_last_n >= 0 ? v_last_n + step : rawlast[1] + off[1] + step;   /* ultimo video + un cuadro */
-                        else cont = a_next >= 0 ? a_next : rawlast[0] + off[0] + step;               /* a_next = fin del ultimo audio */
+                        /* primera en saltar: seguir donde terminaba esta misma pista */
+                        pend[S] = 1; pend[O] = 0;
                         dlog("linea de tiempo: salto de %.2f s en %s (PTS %.2f, esperado %.2f) -> continuo en %.2f", raw - rawlast[S], S ? "video" : "audio", raw + off[S], (S ? v_last_n : a_next), cont);
                         off[S] = cont - raw; wr_u64(&tl_jump_t, gettime());
                     }
