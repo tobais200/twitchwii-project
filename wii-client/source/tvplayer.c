@@ -60,14 +60,14 @@ static inline void wr_u64(volatile u64 *p, u64 v) { u32 l = IRQ_Disable(); *p = 
 #define BLKFR     2048                    /* 42.7 ms por bloque */
 #define BLKBYTES  (BLKFR * 4)
 #define START_BLK 20                      /* ~0.85 s antes de empezar */
-static u64 first_pcm_t = 0;            /* v1.8.4: primer audio escrito (arranque del vivo) */
+static volatile u64 first_pcm_t = 0;            /* v1.8.4: primer audio escrito (arranque del vivo) */
 enum { B_FREE = 0, B_FULL, B_QUEUED };
 static short *blk[NBLK];
 static double blk_pts[NBLK];
 static volatile int blk_state[NBLK];
 static volatile int play_next = 0, voice_on = 0, starved = 0;
 static volatile int n_starve = 0;   /* v1.8.1: cortes de audio (lo lee el hilo de red para bajar a 160p si se repiten) */
-static u64 starve_t = 0;
+static volatile u64 starve_t = 0;
 static int wr_blk = 0, wr_fill = 0;
 static volatile double clk_pts = 0;
 static volatile u64 clk_t0 = 0;
@@ -138,7 +138,7 @@ void tp_set_vod(int vod){vod_mode=vod;}
    ese punto (clip MP4), asi que no depende de la memoria. */
 static volatile int paused = 0, pause_seen = 0;
 static double pause_clk = 0; static int pause_clk_ok = 0;
-static u64 pause_t0 = 0, unpause_t = 0;
+static u64 pause_t0 = 0; static volatile u64 unpause_t = 0;
 static double live_delay = 0;                 /* segundos detras del vivo (acumulado en pausa) */
 static volatile double seek_target = -1;      /* VOD: punto pedido (lo toma el hilo de red al empezar) */
 static volatile double seek_disp = -1;        /* lo que muestra la barra mientras se busca */
@@ -350,14 +350,14 @@ static void voice_cb(s32 v) {
        tiron por segmento): se espera el colchon de RESUME_BLK o, si el origen no entrega, 4 s con al menos 8 bloques */
     if (starved) {
         int fb = full_blocks();
-        if (!lb_resume_ready(!vod_mode && !SINVEL, fb, resume_need, (unsigned)ticks_to_millisecs(gettime() - starve_t), RESUME_TIMEOUT_MS(), net_eof)) return;   /* v1.8.4 */
+        if (!lb_resume_ready(!vod_mode && !SINVEL, fb, resume_need, (unsigned)ticks_to_millisecs(gettime() - rd_u64(&starve_t)), RESUME_TIMEOUT_MS(), net_eof)) return;   /* v1.8.4 */
     }
     if (blk_state[k] == B_FULL) {
         if (ASND_AddVoice(0, blk[k], BLKBYTES) == SND_OK) {
             int prev = (k + NBLK - 1) % NBLK, done = (k + NBLK - 2) % NBLK;
             blk_state[k] = B_QUEUED;
             if (blk_state[done] == B_QUEUED) blk_state[done] = B_FREE;
-            clk_pts = blk_pts[prev]; clk_tempo = blk_tempo[prev]; clk_t0 = gettime(); clk_valid = 1;
+            { u32 l = IRQ_Disable(); clk_pts = blk_pts[prev]; clk_tempo = blk_tempo[prev]; clk_t0 = gettime(); clk_valid = 1; IRQ_Restore(l); }
             alevel = blk_peak[prev] / 32768.0f;
             play_next = (k + 1) % NBLK;
             starved = 0;
@@ -366,7 +366,7 @@ static void voice_cb(s32 v) {
 #ifdef HOME_DEMO
         if (!starved) ps_starve++;
 #endif
-        if (!starved) { starve_t = gettime(); starve_note(); if (!paused) n_starve++; }
+        if (!starved) { wr_u64(&starve_t, gettime()); starve_note(); if (!paused) n_starve++; }
         starved = 1;
     }
 }
@@ -378,7 +378,7 @@ static void voice_start(void) {
     play_next = (k + 1) % NBLK;
     starved = 0;
     voice_on = 1;
-    clk_pts = blk_pts[k]; clk_tempo = blk_tempo[k]; clk_t0 = gettime(); clk_valid = 1;
+    { u32 l = IRQ_Disable(); clk_pts = blk_pts[k]; clk_tempo = blk_tempo[k]; clk_t0 = gettime(); clk_valid = 1; IRQ_Restore(l); }
     ASND_SetVoice(0, VOICE_STEREO_16BIT, 48000, 0, blk[k], BLKBYTES, volume, volume, voice_cb);
 }
 
@@ -392,7 +392,7 @@ static void voice_reset(void) {
     play_next = 0; wr_blk = 0; wr_fill = 0; starved = 0; clk_valid = 0; alevel = 0;
     memset(starve_hist, 0, sizeof starve_hist); starve_hi = 0; resume_need = RESUME_BLK;
     clk_tempo = 1.0f; wr_tempo = 1.0f; aud_wr_pts = -1; dmx_ad = 0;
-    first_pcm_t = 0;
+    wr_u64(&first_pcm_t, 0);
 }
 
 static int full_blocks(void) {
@@ -405,14 +405,18 @@ static double tp_clock(int *valid) {
     if (paused) { *valid = pause_clk_ok; return pause_clk; }
     if (has_audio) {
         if (!clk_valid) { *valid = 0; return 0; }
-        double e = ticks_to_microsecs(gettime() - clk_t0) / 1e6 * clk_tempo;   /* r21: bloque estirado a 0,92 -> el reloj avanza 0,92 s por segundo */
+        u64 c0; double cp;
+        { u32 l = IRQ_Disable(); c0 = clk_t0; cp = clk_pts; IRQ_Restore(l); }   /* v1.8.7 r3: clk_t0/clk_pts los escribe la interrupcion de audio */
+        double e = ticks_to_microsecs(gettime() - c0) / 1e6 * clk_tempo;   /* r21: bloque estirado a 0,92 -> el reloj avanza 0,92 s por segundo */
         if (e > BLKFR / 48000.0 * 1.5) e = BLKFR / 48000.0 * 1.5;
         *valid = 1;
-        return clk_pts + e;
+        return cp + e;
     }
     if (!anchor_ok) { *valid = 0; return 0; }
     *valid = 1;
-    return anchor_pts + ticks_to_microsecs(gettime() - anchor_t) / 1e6;
+    u64 a0; double ap;
+    { u32 l = IRQ_Disable(); a0 = anchor_t; ap = anchor_pts; IRQ_Restore(l); }
+    return ap + ticks_to_microsecs(gettime() - a0) / 1e6;
 }
 
 void tp_init(void) {
@@ -459,10 +463,10 @@ void tp_init(void) {
 static void audio_resume_check(void) {
     if (!voice_on || !starved) return;
     int fb = full_blocks();
-    if (lb_resume_ready(!vod_mode && !SINVEL, fb, resume_need, (unsigned)ticks_to_millisecs(gettime() - starve_t), RESUME_TIMEOUT_MS(), net_eof)) {   /* v1.8.4 */
+    if (lb_resume_ready(!vod_mode && !SINVEL, fb, resume_need, (unsigned)ticks_to_millisecs(gettime() - rd_u64(&starve_t)), RESUME_TIMEOUT_MS(), net_eof)) {   /* v1.8.4 */
         int i2;
 #ifdef HOME_DEMO
-        dlog("audio: se reanuda con %d bloques (objetivo %d) tras %u ms sin audio", fb, resume_need, (unsigned)ticks_to_millisecs(gettime() - starve_t));
+        dlog("audio: se reanuda con %d bloques (objetivo %d) tras %u ms sin audio", fb, resume_need, (unsigned)ticks_to_millisecs(gettime() - rd_u64(&starve_t)));
 #endif
         u32 lvl = IRQ_Disable();
         if (voice_on && starved) {
@@ -478,12 +482,12 @@ static void audio_resume_check(void) {
 
 /* v1.8.4: arranque del vivo con ~3 s de audio (antes ~0,85 s): ver live_buf.h */
 static int live_start_ready(void) {
-    unsigned w = first_pcm_t ? (unsigned)ticks_to_millisecs(gettime() - first_pcm_t) : 0;
+    u64 fp0 = rd_u64(&first_pcm_t); unsigned w = fp0 ? (unsigned)ticks_to_millisecs(gettime() - fp0) : 0;
     return lb_start_ready(!vod_mode && !SINVEL, full_blocks(), START_BLK, net_eof, w);
 }
 /* bloquea mientras el anillo esta lleno */
 static void push_pcm(const short *p, int frames, double pts) {
-    if (!first_pcm_t) first_pcm_t = gettime();
+    if (!rd_u64(&first_pcm_t)) wr_u64(&first_pcm_t, gettime());
     while (frames > 0 && !abort_req) {
         if (blk_state[wr_blk] != B_FREE) {
             if (!voice_on && !paused && live_start_ready()) voice_start();
@@ -735,7 +739,7 @@ static size_t mem_wr(char *p, size_t s, size_t m, void *u) {
         b->d = nd; b->cap = nc;
     }
     memcpy(b->d + b->n, p, n); b->n += n; b->d[b->n] = 0;
-    net_bytes += n;
+    { u32 l = IRQ_Disable(); net_bytes += n; IRQ_Restore(l); }
     wr_u64(&last_rx_t, gettime());
     if (cy_net_us && cy_net_bytes) {
         if (b->n < cy_net_last) cy_net_last = 0;
@@ -883,7 +887,7 @@ static volatile int hg_state = 0, hg_quit = 0, hg_cancel = 0, hg_ok = 0, hg_fd =
 static volatile u64 hg_at = 0;
 static char hg_url[8192];
 static mem_t hg_m;
-static long hg_code = 0; static int hg_res = 0; static u64 hg_t0 = 0;
+static long hg_code = 0; static int hg_res = 0; static volatile u64 hg_t0 = 0;
 static curl_socket_t hg_open_sock(void *cl, curlsocktype purpose, struct curl_sockaddr *a) {
     (void)cl; (void)purpose;
     int fd = socket(a->family, a->socktype, a->protocol);
@@ -902,14 +906,14 @@ static void *hedge_body(void *arg) {
     while (!hg_quit) {
         if (hg_state == 1) {
             if (hg_cancel) { hg_state = 0; continue; }
-            if (gettime() >= hg_at) {
+            if (gettime() >= rd_u64(&hg_at)) {
                 hg_state = 2;
                 memset(&hg_m, 0, sizeof hg_m); hg_m.max = 2 * 1024 * 1024; hg_m.pool = 0; hg_m.h = hc;
                 curl_easy_setopt(hc, CURLOPT_URL, hg_url);
                 curl_easy_setopt(hc, CURLOPT_TIMEOUT_MS, HEDGE_TMO_MS);
                 curl_easy_setopt(hc, CURLOPT_WRITEDATA, &hg_m);
                 u64 t0 = gettime(); wr_u64(&hc_dl, t0 + millisecs_to_ticks(HEDGE_TMO_MS)); hedge_n++;
-                dlog("hls: lista doble: segunda conexion a los %u ms | audio %d blq", (unsigned)ticks_to_millisecs(t0 - hg_t0), full_blocks());
+                dlog("hls: lista doble: segunda conexion a los %u ms | audio %d blq", (unsigned)ticks_to_millisecs(t0 - rd_u64(&hg_t0)), full_blocks());
                 CURLcode r = curl_easy_perform(hc);
                 wr_u64(&hc_dl, 0); hg_res = (int)r; hg_code = 0;
                 curl_easy_getinfo(hc, CURLINFO_RESPONSE_CODE, &hg_code);
@@ -963,7 +967,7 @@ static int fetch_list_h(const char *lurl, const char *rurl, mem_t *m, long tmo_m
     }
     if (!hc || th_hedge == LWP_THREAD_NULL || hg_state != 0) return fetch_x(lurl, m, 2 * 1024 * 1024, tmo_ms, 2);   /* la segunda todavia ocupada: como antes */
     snprintf(hg_url, sizeof hg_url, "%s", rurl);
-    hg_ok = 0; hg_cancel = 0; hg_t0 = gettime(); hg_at = hg_t0 + millisecs_to_ticks(hedge_ms);
+    hg_ok = 0; hg_cancel = 0; u64 hg0 = gettime(); wr_u64(&hg_t0, hg0); wr_u64(&hg_at, hg0 + millisecs_to_ticks(hedge_ms));
     hg_state = 1;
     int ok1 = fetch_x(lurl, m, 2 * 1024 * 1024, tmo_ms, 2);
     int keep_code = last_code, keep_curl = last_curl;
@@ -973,7 +977,7 @@ static int fetch_list_h(const char *lurl, const char *rurl, mem_t *m, long tmo_m
         u64 w0 = gettime();
         while ((hg_state == 1 || hg_state == 2) && ticks_to_millisecs(gettime() - w0) < 300) usleep(2000);
         if (hg_state == 3) { free(hg_m.d); memset(&hg_m, 0, sizeof hg_m); hg_state = 0; }
-        if (hedge_n && ticks_to_millisecs(gettime() - hg_t0) > (u32)hedge_ms) dlog("hls: lista doble: gano la primera conexion en %u ms", (unsigned)ticks_to_millisecs(gettime() - hg_t0));
+        if (hedge_n && ticks_to_millisecs(gettime() - rd_u64(&hg_t0)) > (u32)hedge_ms) dlog("hls: lista doble: gano la primera conexion en %u ms", (unsigned)ticks_to_millisecs(gettime() - rd_u64(&hg_t0)));
         return 1;
     }
     /* la primera fallo (o la corto la segunda al ganar) */
@@ -1403,7 +1407,7 @@ static void *net_thread_body(void *arg) {
         {   /* v1.8.1: 3 cortes de audio en 2 min en vivo (sin contar pausas) = la Wii no llega con esta calidad (red o CPU): 160p */
             int ns = n_starve;
             u64 now = gettime();
-            while (st_seen != ns) { st_seen++; if (!(unpause_t && ticks_to_millisecs(now - unpause_t) < 4000)) { st_hist[st_hi] = now; st_hi = (st_hi + 1) % 3; } }
+            while (st_seen != ns) { st_seen++; if (!(rd_u64(&unpause_t) && ticks_to_millisecs(now - rd_u64(&unpause_t)) < 4000)) { st_hist[st_hi] = now; st_hi = (st_hi + 1) % 3; } }
             if (!vod_mode && fallback_url[0] && !paused) {
                 int k, c = 0;
                 for (k = 0; k < 3; k++) if (st_hist[k] && ticks_to_millisecs(now - st_hist[k]) < 120000) c++;
@@ -1530,7 +1534,7 @@ static void *net_thread_body(void *arg) {
             if (fallback_url[0] && has_video && pstate == TP_PLAYING) {
                 u64 now = gettime();
                 u64 lpc = rd_u64(&last_pic_call), tlj = rd_u64(&tl_jump_t);
-                if (ticks_to_millisecs(now - lpc) > 300 || paused || (unpause_t && ticks_to_millisecs(now - unpause_t) < 4000) || (tlj && ticks_to_millisecs(now - tlj) < 8000)) cpu_t = 0;   /* menu abierto o pausa: no medir */
+                if (ticks_to_millisecs(now - lpc) > 300 || paused || (rd_u64(&unpause_t) && ticks_to_millisecs(now - rd_u64(&unpause_t)) < 4000) || (tlj && ticks_to_millisecs(now - tlj) < 8000)) cpu_t = 0;   /* menu abierto o pausa: no medir */
                 else if (!cpu_t) { cpu_t = now; cpu_d0 = ndropped; cpu_f0 = nframes; cpu_s0 = nshown; }
                 else if (ticks_to_millisecs(now - cpu_t) >= 8000) {
                     int dd = ndropped - cpu_d0, ff = nframes - cpu_f0, ss = nshown - cpu_s0;
@@ -1610,7 +1614,7 @@ static int io_read(void *o, uint8_t *b, int sz) {
         if (rd_seg) continue;
         if (net_eof) return AVERROR_EOF;
         /* v1.8.4: el vivo espera ~3 s de audio para arrancar; si el origen deja de entregar, el plazo de 5 s se cumple aca */
-        if (!voice_on && !paused && first_pcm_t && full_blocks() > 0 && live_start_ready()) { voice_start(); pstate = TP_PLAYING; }
+        if (!voice_on && !paused && rd_u64(&first_pcm_t) && full_blocks() > 0 && live_start_ready()) { voice_start(); pstate = TP_PLAYING; }
         audio_resume_check();
         DW(dmx, "io-espera"); usleep(5000);
     }
@@ -1728,7 +1732,13 @@ static void *dmx_thread_body(void *arg) {
                 else if (fabs(raw - rawlast[S]) > TL_JUMP) {                            /* salto de esta pista */
                     if (rawok[O] && fabs(raw - rawlast[O]) <= 3.0) off[S] = off[O];     /* la otra pista ya paso a la linea nueva: igual desplazamiento */
                     else {                                                              /* primera en saltar: seguir donde terminaba lo anterior */
-                        double cont = a_next > v_last_n ? a_next : v_last_n;
+                        /* v1.8.7 r3: el ancla sale de la propia pista que salta (el video se demuxea adelantado, asi que
+                           max(a_next, v_last_n) adelantaba el audio). La otra pista reutiliza este mismo off[] cuando salta. */
+                        double step = (pk->duration > 0) ? pk->duration * tbs : 0.04;
+                        if (step <= 0 || step > 0.5) step = 0.04;
+                        double cont;
+                        if (S) cont = v_last_n >= 0 ? v_last_n + step : rawlast[1] + off[1] + step;   /* ultimo video + un cuadro */
+                        else cont = a_next >= 0 ? a_next : rawlast[0] + off[0] + step;               /* a_next = fin del ultimo audio */
                         dlog("linea de tiempo: salto de %.2f s en %s (PTS %.2f, esperado %.2f) -> continuo en %.2f", raw - rawlast[S], S ? "video" : "audio", raw + off[S], (S ? v_last_n : a_next), cont);
                         off[S] = cont - raw; wr_u64(&tl_jump_t, gettime());
                     }
@@ -2143,7 +2153,7 @@ void tp_guard(int level) {
 }
 void tp_guard_info(char *o, int n) {
     snprintf(o, n, ("video: estado %d fase %d hilos red%d/demux%d/video%d | decod %d mostrados %d | colas seg %d vq %d audio %d blq%s | red %lld KB"),
-             pstate, wd_phase, !net_done, !dmx_done, !vid_done, nframes, nshown, sq_count, vq_count(), full_blocks(), starved ? " NO AUDIO" : "", net_bytes >> 10);
+             pstate, wd_phase, !net_done, !dmx_done, !vid_done, nframes, nshown, sq_count, vq_count(), full_blocks(), starved ? " NO AUDIO" : "", (long long)rd_u64((volatile u64 *)&net_bytes) >> 10);
 }
 
 /* ================================================================== hilo principal */
@@ -2220,7 +2230,7 @@ const tv_pic_t *tp_picture(void) {
         else if (has_audio && (starved || !valid) && ticks_to_millisecs(now0 - last_show_t) > 700) best = minp;
     }
     if (best >= 0) {
-        if (!has_audio && (!anchor_ok || fabs(pics[best].pts - clock) > 2.5)) { anchor_pts = pics[best].pts; anchor_t = gettime(); anchor_ok = 1; }
+        if (!has_audio && (!anchor_ok || fabs(pics[best].pts - clock) > 2.5)) { { u32 l = IRQ_Disable(); anchor_pts = pics[best].pts; anchor_t = gettime(); IRQ_Restore(l); } anchor_ok = 1; }
         for (i = 0; i < NPIC; i++)
             if (i != best && pic_state[i] == P_READY && pics[i].pts <= pics[best].pts) pic_state[i] = P_FREE;
         if (cur_pic >= 0 && cur_pic != best) pic_state[cur_pic] = P_FREE;
@@ -2259,7 +2269,7 @@ void tp_stop(void) {
     pstate = TP_IDLE; abort_req = 0; wd_phase = 0; n_restart = 0; restart_streak = 0;
     paused = 0; pause_seen = 0; live_delay = 0; seek_target = seek_disp = -1; seek_base = skip_rel = 0; vod_total = 0;
     nframes = ndropped = nshown = 0; wait_pic = 1; wait_t = gettime();
-    net_bytes = 0; variant_info[0] = 0; pstatus[0] = 0;
+    wr_u64((volatile u64 *)&net_bytes, 0); variant_info[0] = 0; pstatus[0] = 0;
 }
 
 /* v1.6: para salir de la app. Pide parar, corta los sockets y espera un tiempo acotado, pero NO hace join (un hilo trabado en
@@ -2365,11 +2375,11 @@ float tp_audio_level(void) { return voice_on ? alevel : 0; }
 double tp_fps(void) { return fps_val; }
 int tp_frames(void) { return nframes; }
 int tp_dropped(void) { return ndropped; }
-long long tp_bytes(void) { return net_bytes; }
+long long tp_bytes(void) { return (long long)rd_u64((volatile u64 *)&net_bytes); }
 void tp_stats(char *o, int sz) {
     snprintf(o, sz, ("%s%s%dx%d  %.0f fps  buf %.1fs  net %lld KB  drop %d%s"),
              variant_info, variant_info[0] ? " | " : "", stream_w, stream_h, fps_val,
-             full_blocks() * BLKFR / 48000.0, net_bytes >> 10, ndropped, n_refresh ? "  token refreshed" : "");
+             full_blocks() * BLKFR / 48000.0, (long long)rd_u64((volatile u64 *)&net_bytes) >> 10, ndropped, n_refresh ? "  token refreshed" : "");
 #ifdef AUTOTEST
     { size_t l = strlen(o); if ((int)l < sz) snprintf(o + l, sz - l, "  reopen %d", n_soft_reopen); }
 #endif
@@ -2416,8 +2426,8 @@ void tp_pause(int on) {
     } else {
         u64 now = gettime(), dt = now - pause_t0;
         if (!vod_mode) live_delay += ticks_to_microsecs(dt) / 1e6;
-        clk_t0 += dt; anchor_t += dt;
-        last_show_t = last_clk_move = now; wr_u64(&last_seg_t, now); unpause_t = now;
+        { u32 l = IRQ_Disable(); clk_t0 += dt; anchor_t += dt; IRQ_Restore(l); }   /* v1.8.7 r3: sin interrupciones en medio del += de 64 bits */
+        last_show_t = last_clk_move = now; wr_u64(&last_seg_t, now); wr_u64(&unpause_t, now);
         paused = 0;
         if (voice_on) ASND_PauseVoice(0, 0);
         dlog("player: reanudar (detras del vivo %.0f s)", live_delay);
