@@ -17,13 +17,13 @@
 #ifndef LIVE_BUF_H
 #define LIVE_BUF_H
 
-#define LB_LIVE_START_BLK       70    /* ~2,99 s */
+#define LB_LIVE_START_BLK       58    /* ~2,47 s */
 #define LB_LIVE_START_WAIT_MS   5000
-#define LB_LIVE_RESUME_BLK      88    /* ~3,75 s */
-#define LB_LIVE_RESUME_MIN_BLK  36    /* ~1,54 s */
-#define LB_LIVE_RESUME_WAIT_MS  7000
+#define LB_LIVE_RESUME_BLK      64    /* ~2,73 s */
+#define LB_LIVE_RESUME_MIN_BLK  28    /* ~1,19 s */
+#define LB_LIVE_RESUME_WAIT_MS  5000
 #define LB_LIVE_RESUME_WAIT_MIN_MS 4000
-#define LB_LIVE_RESUME_LAST_MS  8500
+#define LB_LIVE_RESUME_LAST_MS  7000
 
 /* bloques necesarios para arrancar (voice_on == 0). start_blk: el START_BLK de siempre; ended: no queda nada por bajar. */
 static inline int lb_start_need(int live, int start_blk, int ended) {

@@ -163,4 +163,4 @@ endif
 #---------------------------------------------------------------------------------
 
 # Keep -O2 on hot video/audio/graphics paths while optimizing the rest for size (-Os)
-tvplayer.o gfx.o aud_conv.o image_decode.o: CFLAGS += -O2
+tvplayer.o gfx.o aud_conv.o image_decode.o http.o: CFLAGS += -O2
