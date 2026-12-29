@@ -50,12 +50,12 @@
 #include "dlog.h"
 
 /* ------------------------------------------------------------------ audio */
+static inline u64 rd_u64(const volatile u64 *p) { u32 l = IRQ_Disable(); u64 v = *p; IRQ_Restore(l); return v; }
+static inline void wr_u64(volatile u64 *p, u64 v) { u32 l = IRQ_Disable(); *p = v; IRQ_Restore(l); }
 #ifdef RING_MEM1   /* solo medicion: el anillo de la v1.5 (64 bloques en MEM1) para comparar la memoria libre */
 #define NBLK      64
 #else
 #define NBLK      256                     /* v1.8.7: 10,9 s de audio en MEM2 (antes 128 = 5,5 s) */
-static inline u64 rd_u64(const volatile u64 *p) { u32 l = IRQ_Disable(); u64 v = *p; IRQ_Restore(l); return v; }
-static inline void wr_u64(volatile u64 *p, u64 v) { u32 l = IRQ_Disable(); *p = v; IRQ_Restore(l); }
 #endif
 #define BLKFR     2048                    /* 42.7 ms por bloque */
 #define BLKBYTES  (BLKFR * 4)
@@ -693,7 +693,7 @@ static void ts_feed(const short *p, int n, double pts) {
 /* ================================================================== red / HLS */
 typedef struct { unsigned char *d; size_t n, cap, max; int pool; CURL *h; } mem_t;   /* pool: 0 malloc, 1 buffer de segmento (sp_*), 2 buffer fijo de la lista */
 static unsigned char *lst_buf = NULL; static size_t lst_cap = 0;   /* v1.6 r19: la lista en vivo (cada 0,25-1 s) reusa siempre el mismo buffer */
-static CURL *nc = NULL;
+static CURL *nc = NULL, *nc_list = NULL;
 /* ceder CPU (v1.6): los hilos de red y demux corren por encima del video y del hilo principal; sin ceder, cada segmento
    nuevo (descifrado TLS + demux + AAC de 2 s de audio) ocupa la CPU 100-250 ms seguidos y el video se traba. Ahora ceden
    unos cientos de microsegundos cada pocos KB / ms de trabajo, asi nunca retienen la CPU mas de ~3 ms. */
@@ -763,18 +763,17 @@ static int net_prog(void *c, curl_off_t a, curl_off_t b, curl_off_t d, curl_off_
     return abort_req ? 1 : 0;
 }
 
-/* r20: sockets abiertos durante un pedido de lista (pool 2): el vigilante corta solo esos cuando la lista se cuelga */
-#define LFD 4
-static volatile int list_fd[LFD] = { -1, -1, -1, -1 };
-static volatile int seg_fd[LFD] = { -1, -1, -1, -1 };
-static volatile int cur_pool = -1;
+/* r20 / v1.8.7: sockets separados por handle (nc_list para listas, nc para segmentos) para no matar keep-alive sano */
+#define LFD 8
+static volatile int list_fd[LFD] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+static volatile int seg_fd[LFD]  = { -1, -1, -1, -1, -1, -1, -1, -1 };
 static curl_socket_t tp_open_sock(void *cl, curlsocktype purpose, struct curl_sockaddr *a) {
-    (void)cl; (void)purpose;
+    (void)purpose;
     int fd = socket(a->family, a->socktype, a->protocol), i;
     if (fd >= 0) {
         guard_sock_add(fd);
-        if (cur_pool == 2) { for (i = 0; i < LFD; i++) if (list_fd[i] < 0) { list_fd[i] = fd; break; } if (i == LFD) list_fd[0] = fd; }
-        else if (cur_pool == 1) { for (i = 0; i < LFD; i++) if (seg_fd[i] < 0) { seg_fd[i] = fd; break; } if (i == LFD) seg_fd[0] = fd; }
+        volatile int *arr = cl ? list_fd : seg_fd;
+        for (i = 0; i < LFD; i++) if (arr[i] < 0) { arr[i] = fd; break; }
     }
     return fd;
 }
@@ -799,22 +798,23 @@ static int last_curl = 0;
 static int fetch_x(const char *url, mem_t *m, size_t max, long tmo_ms, int pool) {
     char errbuf[CURL_ERROR_SIZE] = "";
     long code = 0; char *eu = NULL;
-    m->d = NULL; m->n = 0; m->cap = 0; m->max = max; m->pool = pool; m->h = NULL; cy_net_last = 0;
+    CURL *h = (pool == 2 && nc_list) ? nc_list : nc;
+    m->d = NULL; m->n = 0; m->cap = 0; m->max = max; m->pool = pool; m->h = h; cy_net_last = 0;
     if (pool == 2) { m->d = lst_buf; m->cap = lst_cap; }
     long tmo = (tmo_ms + 999) / 1000;
-    curl_easy_setopt(nc, CURLOPT_TIMEOUT_MS, tmo_ms);      /* v1.3: timeout por pedido (antes 60 s para todo); r19: en ms */
-    curl_easy_setopt(nc, CURLOPT_URL, url);
-    curl_easy_setopt(nc, CURLOPT_ERRORBUFFER, errbuf);
-    curl_easy_setopt(nc, CURLOPT_WRITEDATA, m);
-    { u64 t0 = gettime(); xfer_tmo = tmo; wr_u64(&xfer_t0, t0); wr_u64(&last_rx_t, t0); cur_pool = pool;
+    curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, tmo_ms);      /* v1.3: timeout por pedido (antes 60 s para todo); r19: en ms */
+    curl_easy_setopt(h, CURLOPT_URL, url);
+    curl_easy_setopt(h, CURLOPT_ERRORBUFFER, errbuf);
+    curl_easy_setopt(h, CURLOPT_WRITEDATA, m);
+    { u64 t0 = gettime(); xfer_tmo = tmo; wr_u64(&xfer_t0, t0); wr_u64(&last_rx_t, t0);
       wr_u64(&xfer_deadline, (pool == 2 && !vod_mode) ? t0 + millisecs_to_ticks(tmo_ms) : 0); }
     xfer_seg_live = (pool == 1 && !vod_mode);
-    CURLcode r = curl_easy_perform(nc);
-    wr_u64(&xfer_t0, 0); wr_u64(&xfer_deadline, 0); xfer_seg_live = 0; last_curl = (int)r; cur_pool = -1;
+    CURLcode r = curl_easy_perform(h);
+    wr_u64(&xfer_t0, 0); wr_u64(&xfer_deadline, 0); xfer_seg_live = 0; last_curl = (int)r;
     if (pool == 2) { lst_buf = m->d; lst_cap = m->cap; }
-    curl_easy_getinfo(nc, CURLINFO_RESPONSE_CODE, &code);
+    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
     last_code = code;
-    curl_easy_getinfo(nc, CURLINFO_EFFECTIVE_URL, &eu);
+    curl_easy_getinfo(h, CURLINFO_EFFECTIVE_URL, &eu);
     snprintf(eff_url, sizeof(eff_url), "%s", eu ? eu : url);
     if (r != CURLE_OK || code < 200 || code >= 300 || !m->n) {
         if (!abort_req) {
@@ -894,7 +894,7 @@ static int hg_close_sock(void *cl, curl_socket_t fd) { (void)cl; if (hg_fd == fd
 static int hg_prog(void *c, curl_off_t a, curl_off_t b, curl_off_t d, curl_off_t e) {
     (void)c; (void)a; (void)b; (void)d; (void)e;
     if (hg_cancel || hg_quit || abort_req) return 1;
-    { u64 dl = hc_dl; if (dl && gettime() > dl) return 1; }
+    { u64 dl = rd_u64(&hc_dl); if (dl && gettime() > dl) return 1; }
     return 0;
 }
 static void *hedge_body(void *arg) {
@@ -908,10 +908,10 @@ static void *hedge_body(void *arg) {
                 curl_easy_setopt(hc, CURLOPT_URL, hg_url);
                 curl_easy_setopt(hc, CURLOPT_TIMEOUT_MS, HEDGE_TMO_MS);
                 curl_easy_setopt(hc, CURLOPT_WRITEDATA, &hg_m);
-                u64 t0 = gettime(); hc_dl = t0 + millisecs_to_ticks(HEDGE_TMO_MS); hedge_n++;
+                u64 t0 = gettime(); wr_u64(&hc_dl, t0 + millisecs_to_ticks(HEDGE_TMO_MS)); hedge_n++;
                 dlog("hls: lista doble: segunda conexion a los %u ms | audio %d blq", (unsigned)ticks_to_millisecs(t0 - hg_t0), full_blocks());
                 CURLcode r = curl_easy_perform(hc);
-                hc_dl = 0; hg_res = (int)r; hg_code = 0;
+                wr_u64(&hc_dl, 0); hg_res = (int)r; hg_code = 0;
                 curl_easy_getinfo(hc, CURLINFO_RESPONSE_CODE, &hg_code);
                 hg_ok = r == CURLE_OK && hg_code >= 200 && hg_code < 300 && hg_m.n > 0;
                 if (hg_ok && !hg_cancel) { int n = kill_list_socks(); dlog("hls: lista doble: la segunda respondio en %u ms; corto la primera (%d socket(s))", (unsigned)ticks_to_millisecs(gettime() - t0), n); }
@@ -932,7 +932,7 @@ static void hedge_stop(void) {
     }
     if (hg_state == 3) free(hg_m.d);
     memset(&hg_m, 0, sizeof hg_m);
-    hg_quit = 0; hg_state = 0; hg_cancel = 0; hc_dl = 0;
+    hg_quit = 0; hg_state = 0; hg_cancel = 0; wr_u64(&hc_dl, 0);
     if (hc) { curl_easy_cleanup(hc); hc = NULL; }
 }
 static int fetch_list_h(const char *lurl, const char *rurl, mem_t *m, long tmo_ms, long hedge_ms) {
@@ -1175,32 +1175,42 @@ static void *net_thread_body(void *arg) {
     u32 gp_busy[GP_N], gp_dur[GP_N], gp_list_ms = 0; int gp_i = 0, gp_n = 0;   /* gp_list_ms: lo que tardo la ultima lista que respondio */
     u64 st_hist[3] = { 0, 0, 0 }; int st_hi = 0, st_seen = n_starve;
     (void)arg;
+    { int i; for (i = 0; i < LFD; i++) { list_fd[i] = -1; seg_fd[i] = -1; } }
     nc = curl_easy_init();
-    if (!nc) { snprintf(perr, sizeof(perr), T("No se pudo iniciar libcurl.")); pstate = TP_ERROR; net_eof = 1; return NULL; }
-    {
-        static char eb[CURL_ERROR_SIZE];
-        sh_curl_common(nc, eb);
-        int i; for (i = 0; i < LFD; i++) { list_fd[i] = -1; seg_fd[i] = -1; }
-        curl_easy_setopt(nc, CURLOPT_OPENSOCKETFUNCTION, tp_open_sock);   /* r20: como guard_curl, y ademas anota los de la lista */
-        curl_easy_setopt(nc, CURLOPT_CLOSESOCKETFUNCTION, tp_close_sock);
+    nc_list = curl_easy_init();
+    if (!nc || !nc_list) {
+        if (nc) { curl_easy_cleanup(nc); nc = NULL; }
+        if (nc_list) { curl_easy_cleanup(nc_list); nc_list = NULL; }
+        snprintf(perr, sizeof(perr), T("No se pudo iniciar libcurl.")); pstate = TP_ERROR; net_eof = 1; return NULL;
     }
-    curl_easy_setopt(nc, CURLOPT_WRITEFUNCTION, mem_wr);
-    curl_easy_setopt(nc, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(nc, CURLOPT_XFERINFOFUNCTION, net_prog);
-    /* v1.3 (de KickWii): un socket colgado se corta en 8 s (antes 15 s x 2 intentos por segmento) */
-    curl_easy_setopt(nc, CURLOPT_LOW_SPEED_LIMIT, 2000L);
-    curl_easy_setopt(nc, CURLOPT_LOW_SPEED_TIME, vod_mode ? 8L : 6L);
-    curl_easy_setopt(nc, CURLOPT_FORBID_REUSE, 0L);
-    curl_easy_setopt(nc, CURLOPT_FRESH_CONNECT, 0L);
-    curl_easy_setopt(nc, CURLOPT_TCP_KEEPALIVE, 1L);
-    curl_easy_setopt(nc, CURLOPT_TCP_KEEPIDLE, 20L);
-    curl_easy_setopt(nc, CURLOPT_MAXAGE_CONN, 600L);   /* r19: en vivo 5 s (un segmento sin datos 8 s vaciaba el colchon) */
-    curl_easy_setopt(nc, CURLOPT_CONNECTTIMEOUT, 10L);
-    curl_easy_setopt(nc, CURLOPT_TIMEOUT, 25L);
-    curl_easy_setopt(nc, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(nc, CURLOPT_DNS_CACHE_TIMEOUT, 600L);  /* menos resoluciones DNS bloqueantes */
-    curl_easy_setopt(nc, CURLOPT_BUFFERSIZE, 16L * 1024);   /* recv() de IOS falla con bloques grandes por HTTP plano ("Not enough space") */
-    curl_easy_setopt(nc, CURLOPT_ACCEPT_ENCODING, "");
+    {
+        static char eb[2][CURL_ERROR_SIZE];
+        CURL *hs[2] = { nc, nc_list };
+        for (int hi = 0; hi < 2; hi++) {
+            CURL *h = hs[hi];
+            sh_curl_common(h, eb[hi]);
+            curl_easy_setopt(h, CURLOPT_OPENSOCKETFUNCTION, tp_open_sock);
+            curl_easy_setopt(h, CURLOPT_OPENSOCKETDATA, hi ? (void *)1 : NULL);
+            curl_easy_setopt(h, CURLOPT_CLOSESOCKETFUNCTION, tp_close_sock);
+            curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, mem_wr);
+            curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
+            curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, net_prog);
+            curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 2000L);
+            curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, vod_mode ? 8L : 6L);
+            curl_easy_setopt(h, CURLOPT_FORBID_REUSE, 0L);
+            curl_easy_setopt(h, CURLOPT_FRESH_CONNECT, 0L);
+            curl_easy_setopt(h, CURLOPT_TCP_KEEPALIVE, 1L);
+            curl_easy_setopt(h, CURLOPT_TCP_KEEPIDLE, 20L);
+            curl_easy_setopt(h, CURLOPT_MAXAGE_CONN, 600L);
+            curl_easy_setopt(h, CURLOPT_MAXCONNECTS, 5L);
+            curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 10L);
+            curl_easy_setopt(h, CURLOPT_TIMEOUT, 25L);
+            curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
+            curl_easy_setopt(h, CURLOPT_DNS_CACHE_TIMEOUT, 600L);
+            curl_easy_setopt(h, CURLOPT_BUFFERSIZE, 16L * 1024);
+            curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");
+        }
+    }
 
     snprintf(pstatus, sizeof(pstatus), n_restart ? T("Reconectando...") : T("Conectando..."));
     if (vod_mode == 2) {
@@ -1220,13 +1230,14 @@ static void *net_thread_body(void *arg) {
                 if (abort_req || last_code == 401 || last_code == 403 || ++cf >= 4) { curl_easy_setopt(nc, CURLOPT_RANGE, NULL); goto fail; }
                 net_sleep_ms(700); continue;
             }
-            cf = 0; last_seg_t = gettime();
+            cf = 0; wr_u64(&last_seg_t, gettime());
             sq_push(s.d, (int)s.n); off += s.n;
             if (last_code != 206 || (long)s.n < CH) break;   /* 200 = archivo entero; rango corto = final */
         }
         curl_easy_setopt(nc, CURLOPT_RANGE, NULL);
         playlist_complete = 1; net_eof = 1;
         curl_easy_cleanup(nc); nc = NULL;
+        curl_easy_cleanup(nc_list); nc_list = NULL;
         hedge_stop();
         return NULL;
     }
@@ -1240,7 +1251,7 @@ static void *net_thread_body(void *arg) {
         if (lim_h) sd_stream = 1;
     }
     snprintf(pstatus, sizeof(pstatus), T("Cargando..."));
-    last_seg_t = gettime();
+    wr_u64(&last_seg_t, gettime());
     while (!abort_req) {
         if (force_reinit && cur_map[0]) {
             force_reinit = 0; cur_map[0] = 0;
@@ -1518,7 +1529,8 @@ static void *net_thread_body(void *arg) {
                o se muestran menos de 4 cuadros/s, la Wii no llega con 360p: bajar a 160p */
             if (fallback_url[0] && has_video && pstate == TP_PLAYING) {
                 u64 now = gettime();
-                if (ticks_to_millisecs(now - last_pic_call) > 300 || paused || (unpause_t && ticks_to_millisecs(now - unpause_t) < 4000) || (tl_jump_t && ticks_to_millisecs(now - tl_jump_t) < 8000)) cpu_t = 0;   /* menu abierto o pausa: no medir */
+                u64 lpc = rd_u64(&last_pic_call), tlj = rd_u64(&tl_jump_t);
+                if (ticks_to_millisecs(now - lpc) > 300 || paused || (unpause_t && ticks_to_millisecs(now - unpause_t) < 4000) || (tlj && ticks_to_millisecs(now - tlj) < 8000)) cpu_t = 0;   /* menu abierto o pausa: no medir */
                 else if (!cpu_t) { cpu_t = now; cpu_d0 = ndropped; cpu_f0 = nframes; cpu_s0 = nshown; }
                 else if (ticks_to_millisecs(now - cpu_t) >= 8000) {
                     int dd = ndropped - cpu_d0, ff = nframes - cpu_f0, ss = nshown - cpu_s0;
@@ -1563,6 +1575,7 @@ static void *net_thread_body(void *arg) {
     free(last_init);
     free(lst_buf); lst_buf = NULL; lst_cap = 0;
     curl_easy_cleanup(nc); nc = NULL;
+    curl_easy_cleanup(nc_list); nc_list = NULL;
     hedge_stop();
     return NULL;
 fail:
@@ -1571,6 +1584,7 @@ fail:
     free(last_init);
     free(lst_buf); lst_buf = NULL; lst_cap = 0;
     curl_easy_cleanup(nc); nc = NULL;
+    curl_easy_cleanup(nc_list); nc_list = NULL;
     hedge_stop();
     return NULL;
 }
@@ -1716,7 +1730,7 @@ static void *dmx_thread_body(void *arg) {
                     else {                                                              /* primera en saltar: seguir donde terminaba lo anterior */
                         double cont = a_next > v_last_n ? a_next : v_last_n;
                         dlog("linea de tiempo: salto de %.2f s en %s (PTS %.2f, esperado %.2f) -> continuo en %.2f", raw - rawlast[S], S ? "video" : "audio", raw + off[S], (S ? v_last_n : a_next), cont);
-                        off[S] = cont - raw; tl_jump_t = gettime();
+                        off[S] = cont - raw; wr_u64(&tl_jump_t, gettime());
                     }
                 }
                 rawlast[S] = raw; rawok[S] = 1;
@@ -1801,7 +1815,7 @@ out:
 /* ================================================================== video */
 /* r20: con un menu tapando el video (selector de emotes, teclado) nadie mira los cuadros: los que se descartan para seguir al reloj
    no se ven y no cuentan como descartes (antes el chat congelaba los emotes animados 6 s al cerrar el selector por esos descartes) */
-static int vid_hidden(void) { u64 l = last_pic_call; return l && ticks_to_millisecs(gettime() - l) > 300; }
+static int vid_hidden(void) { u64 l = rd_u64(&last_pic_call); return l && ticks_to_millisecs(gettime() - l) > 300; }
 static void drop_note(void) {
     if (vid_hidden()) {
 #ifdef HOME_DEMO
@@ -1825,7 +1839,8 @@ static void store_frame(AVFrame *f, double pts) {
            cuadro (2,5 fps), la cola de video se atrasaba 2-6 s y al cerrar el menu el video tardaba ~0,8 s en alcanzar al audio
            (descartando hasta la proxima clave). Ahora, sin consumidor hace > 150 ms, el cuadro listo mas viejo que ya quedo detras
            del reloj se reemplaza enseguida: el decodificador sigue al ritmo del audio y al cerrar hay un cuadro al dia. */
-        if (last_pic_call && ticks_to_millisecs(gettime() - last_pic_call) > 150) {
+        u64 lpc_v = rd_u64(&last_pic_call);
+        if (lpc_v && ticks_to_millisecs(gettime() - lpc_v) > 150) {
             int v = 0, old = -1; double clk = tp_clock(&v);
             if (v) {
                 LWP_MutexLock(mtx);
@@ -2069,17 +2084,17 @@ static void wd_tick(void) {
         if (ticks_to_millisecs(now - wd_t) < backoff) return;
         join_and_clean();
         abort_req = 0; perr[0] = 0; pstate = TP_CONNECTING; wd_phase = 0;
-        play_t0 = last_show_t = last_clk_move = last_seg_t = restart_ok_t = gettime();
+        { u64 t = gettime(); play_t0 = last_show_t = last_clk_move = restart_ok_t = t; wr_u64(&last_seg_t, t); }
         if (!start_threads()) { snprintf(perr, sizeof(perr), T("No se pudieron crear los hilos.")); pstate = TP_ERROR; }
         return;
     }
     wd_socks(now);
-    if (paused) { last_show_t = last_clk_move = last_seg_t = now; return; }
+    if (paused) { last_show_t = last_clk_move = now; wr_u64(&last_seg_t, now); return; }
     if (vod_mode || cur_vmode == VM_AUDIO) { last_show_t = last_clk_move = now; return; }
     u32 since_start = ticks_to_millisecs(now - play_t0);
     if (pstate == TP_CONNECTING || pstate == TP_BUFFERING) {
         if (since_start > 35000) wd_restart(N_("no arranca"));
-        else if (since_start > 20000 && now > last_seg_t && ticks_to_millisecs(now - last_seg_t) > 20000) wd_restart(N_("no llegan segmentos"));
+        else { u64 ls0 = rd_u64(&last_seg_t); if (since_start > 20000 && now > ls0 && ticks_to_millisecs(now - ls0) > 20000) wd_restart(N_("no llegan segmentos")); }
         last_show_t = last_clk_move = now;
         return;
     }
@@ -2172,14 +2187,14 @@ const tv_pic_t *tp_picture(void) {
             for (k = 0; k < NPIC; k++) if (pic_state[k] == P_READY) { nr++; if (strlen(lst) < 150) snprintf(lst + strlen(lst), sizeof lst - strlen(lst), " %.2f", pics[k].pts - clk); }
             st0 = now0; st_since = since; stn++;
             dlog("PARADA #%d video sin cuadros %u ms: reloj %.2f valido %d (edad %u ms) | listos %d [dpts-reloj:%s] cur %.2f | vq %d sq %d (%d B) audio %d starved %d | hilos dmx=%s net=%s vid=%s | decod %d desc %d",
-                 stn, since, clk, valid, (unsigned)ticks_to_millisecs(now0 - clk_t0), nr, lst, cur_pic >= 0 ? pics[cur_pic].pts - clk : 0.0, vq_count(), sq_count, sq_bytes, full_blocks(), starved, dbg_dmx, dbg_net, dbg_vid, nframes, ndropped);
+                 stn, since, clk, valid, (unsigned)ticks_to_millisecs(now0 - rd_u64(&clk_t0)), nr, lst, cur_pic >= 0 ? pics[cur_pic].pts - clk : 0.0, vq_count(), sq_count, sq_bytes, full_blocks(), starved, dbg_dmx, dbg_net, dbg_vid, nframes, ndropped);
         } else if (st0 && since < 300) {
             dlog("PARADA #%d fin tras %u ms | vq %d sq %d audio %d | dmx=%s net=%s vid=%s | decod %d desc %d", stn, (unsigned)(st_since + ticks_to_millisecs(now0 - st0)), vq_count(), sq_count, full_blocks(), dbg_dmx, dbg_net, dbg_vid, nframes, ndropped);
             st0 = 0;
         }
     }
 #endif
-    last_pic_call = now0;
+    wr_u64(&last_pic_call, now0);
     if (pstate == TP_IDLE) return NULL;
     wd_tick();
     LWP_MutexLock(mtx);   /* v1.3: store_frame tambien elige/libera pics[] bajo mtx */
@@ -2272,7 +2287,7 @@ int tp_play(const char *url, int vmode) {
     perr[0] = 0;
     cur_vmode = vmode;
     n_refresh = 0; n_downgrade = 0;
-    lowq = 0; restart_streak = 0; last_clk_val = -1; xfer_t0 = 0;
+    lowq = 0; restart_streak = 0; last_clk_val = -1; wr_u64(&xfer_t0, 0);
     snprintf(purl, sizeof(purl), "%s", url);
     {
         char h[96]; dlog_host(purl, h, sizeof(h));
@@ -2280,7 +2295,7 @@ int tp_play(const char *url, int vmode) {
     }
     pstate = TP_CONNECTING; wait_pic = 1; wait_t = gettime();
     if (!sh_net_ready()) { snprintf(perr, sizeof(perr), T("La red no está disponible.")); pstate = TP_ERROR; return 0; }
-    play_t0 = last_show_t = last_clk_move = last_seg_t = restart_ok_t = gettime();
+    { u64 t = gettime(); play_t0 = last_show_t = last_clk_move = restart_ok_t = t; wr_u64(&last_seg_t, t); }
     if (!start_threads()) {
         snprintf(perr, sizeof(perr), T("No se pudieron crear los hilos.")); pstate = TP_ERROR; return 0;
     }
@@ -2402,7 +2417,7 @@ void tp_pause(int on) {
         u64 now = gettime(), dt = now - pause_t0;
         if (!vod_mode) live_delay += ticks_to_microsecs(dt) / 1e6;
         clk_t0 += dt; anchor_t += dt;
-        last_show_t = last_clk_move = last_seg_t = now; unpause_t = now;
+        last_show_t = last_clk_move = now; wr_u64(&last_seg_t, now); unpause_t = now;
         paused = 0;
         if (voice_on) ASND_PauseVoice(0, 0);
         dlog("player: reanudar (detras del vivo %.0f s)", live_delay);
